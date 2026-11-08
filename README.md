@@ -2,8 +2,6 @@
 
 A lightweight macOS menubar app that **disables/enables your MacBook's internal display** — giving you clamshell-mode benefits while keeping your keyboard, trackpad, and speakers fully functional.
 
-> Vibe coded with [Claude Code](https://claude.ai/code)
-
 <p align="center">
   <img src="./Screenshot/menubar.png" alt="InternalDisplayOff menubar popover" width="420" />
 </p>

@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="background" x1="110" y1="70" x2="900" y2="960" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#193B40"/>
+      <stop offset="1" stop-color="#101A24"/>
+    </linearGradient>
+    <linearGradient id="monitorScreen" x1="490" y1="195" x2="870" y2="550" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#7FF5D4"/>
+      <stop offset="0.52" stop-color="#35CDB5"/>
+      <stop offset="1" stop-color="#188C8E"/>
+    </linearGradient>
+    <linearGradient id="monitorFrame" x1="495" y1="160" x2="850" y2="585" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#D7EEE4"/>
+      <stop offset="1" stop-color="#789A98"/>
+    </linearGradient>
+    <linearGradient id="laptopBase" x1="270" y1="700" x2="300" y2="790" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#B7D0C6"/>
+      <stop offset="1" stop-color="#607A7B"/>
+    </linearGradient>
+    <linearGradient id="darkScreen" x1="170" y1="425" x2="465" y2="690" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#101B20"/>
+      <stop offset="1" stop-color="#050A0E"/>
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="150%" color-interpolation-filters="sRGB">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="20"/>
+      <feOffset dy="20"/>
+      <feComponentTransfer><feFuncA type="linear" slope="0.32"/></feComponentTransfer>
+      <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <clipPath id="screenClip">
+      <rect x="505" y="196" width="400" height="344" rx="19"/>
+    </clipPath>
+  </defs>
+
+  <rect x="24" y="24" width="976" height="976" rx="220" fill="url(#background)"/>
+  <path d="M24 690 620 24h200L24 912Z" fill="#6CE6CD" opacity=".035"/>
+
+  <g filter="url(#shadow)">
+    <rect x="476" y="166" width="458" height="408" rx="38" fill="#0A1217" stroke="url(#monitorFrame)" stroke-width="15"/>
+    <g clip-path="url(#screenClip)">
+      <rect x="505" y="196" width="400" height="344" fill="url(#monitorScreen)"/>
+      <path d="M505 462c92-77 148-57 218-104 62-42 119-46 182-12v194H505Z" fill="#126F78" opacity=".48"/>
+      <path d="M505 500c92-53 156-37 233-77 58-30 106-26 167-1v118H505Z" fill="#0D515F" opacity=".52"/>
+      <path d="M552 246h104" stroke="#F1FFF8" stroke-width="13" stroke-linecap="round" opacity=".84"/>
+      <path d="M552 278h61" stroke="#F1FFF8" stroke-width="8" stroke-linecap="round" opacity=".48"/>
+      <circle cx="844" cy="257" r="18" fill="#F5FFF8" opacity=".86"/>
+    </g>
+    <path d="M661 575h88v83h-88z" fill="url(#monitorFrame)"/>
+    <path d="M590 655h230c9 0 16 7 16 16v8H574v-8c0-9 7-16 16-16Z" fill="url(#monitorFrame)"/>
+  </g>
+
+  <g filter="url(#shadow)">
+    <rect x="100" y="394" width="420" height="320" rx="31" fill="#0A1115" stroke="#9AB7AE" stroke-width="15"/>
+    <rect x="126" y="420" width="368" height="267" rx="15" fill="url(#darkScreen)"/>
+    <path d="M310 484v55" stroke="#FFCA64" stroke-width="21" stroke-linecap="round"/>
+    <path d="M272 504a69 69 0 1 0 76 0" fill="none" stroke="#FFCA64" stroke-width="21" stroke-linecap="round"/>
+    <path d="M70 718h480l61 50c8 7 4 19-9 22-38 8-119 15-292 15S54 798 17 790c-13-3-17-15-8-22l61-50Z" fill="url(#laptopBase)" stroke="#D4E7DE" stroke-width="7"/>
+    <path d="M250 728h119c6 0 10 5 8 10l-5 13H247l-5-13c-2-5 2-10 8-10Z" fill="#789592" opacity=".72"/>
+  </g>
+</svg>

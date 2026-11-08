@@ -5,11 +5,10 @@ struct PopoverView: View {
     @ObservedObject var displayManager: DisplayManager
     @ObservedObject var sceneManager: SceneManager
     @ObservedObject var launchManager = LaunchManager.shared
-    var onQuit: () -> Void
 
-    @State private var isHoveringQuit = false
     @AppStorage("ShowStatusNotifications") private var showNotifications = true
     @AppStorage("RerouteBrightnessKeys") private var rerouteBrightnessKeys = false
+    @AppStorage("KeepScreenAwake") private var keepScreenAwake = false
 
     // Draft state: user toggles monitors here before hitting Apply.
     // nil entry means "no override — use the display's actual current state."
@@ -18,10 +17,13 @@ struct PopoverView: View {
     private var displays: [DisplayState] { displayManager.displays }
     private var onCount: Int { displays.filter(\.isEnabled).count }
 
-    private var allScenes: [DisplayScene] { sceneManager.allScenes(for: displays) }
+    private var allScenes: [DisplayScene] { sceneManager.userScenes + sceneManager.builtInScenes(for: displays) }
     private var activeScene: DisplayScene? { sceneManager.matchedScene(displays: displays, among: allScenes) }
-    private var canSaveScene: Bool {
-        activeScene == nil && displays.count > 1 && onCount < displays.count
+    private var canSaveScene: Bool { displays.count > 1 }
+    private var popoverMaxHeight: CGFloat {
+        let mouseLocation = NSEvent.mouseLocation
+        let screen = NSScreen.screens.first(where: { $0.frame.contains(mouseLocation) }) ?? NSScreen.main
+        return min(1100, max(480, (screen?.frame.height ?? 800) - 80))
     }
 
     // MARK: - Draft helpers
@@ -45,32 +47,39 @@ struct PopoverView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            headerView
-            Divider().padding(.horizontal, 12)
-            spatialMapSection
-            Divider().padding(.horizontal, 12)
-            quickActionsSection
-            Divider().padding(.horizontal, 12)
-            savedScenesSection
-            Divider().padding(.horizontal, 12)
-            settingsSection
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
-
-            if let error = displayManager.lastError {
-                errorView(error)
+        ScrollView(.vertical) {
+            VStack(spacing: 0) {
+                headerView
+                Divider().padding(.horizontal, 12)
+                spatialMapSection
+                Divider().padding(.horizontal, 12)
+                quickActionsSection
+                Divider().padding(.horizontal, 12)
+                savedScenesSection
+                Divider().padding(.horizontal, 12)
+                nativeHiDPIModesSection
+                Divider().padding(.horizontal, 12)
+                settingsSection
                     .padding(.horizontal, 16)
-                    .padding(.bottom, 6)
-            }
+                    .padding(.vertical, 10)
 
-            Divider().padding(.horizontal, 12)
-            footerView
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
+                if let error = displayManager.lastError {
+                    errorView(error)
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 6)
+                }
+
+            }
         }
         .frame(width: 380)
+        .frame(maxHeight: popoverMaxHeight)
         .onAppear { resetDraft() }
+        .onChange(of: keepScreenAwake) { isEnabled in
+            (NSApp.delegate as? AppDelegate)?.setKeepScreenAwake(isEnabled)
+        }
+        .onChange(of: rerouteBrightnessKeys) { isEnabled in
+            (NSApp.delegate as? AppDelegate)?.brightnessKeyReroutingPreferenceDidChange(isEnabled)
+        }
         .onChange(of: displays) { newDisplays in
             // When the actual display state changes (Apply, All On, external toggle),
             // drop any draft entries that are now stale (draft == actual, or display gone).
@@ -299,25 +308,140 @@ struct PopoverView: View {
                 .kerning(0.6)
                 .padding(.horizontal, 14)
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    ForEach(allScenes) { scene in
-                        SceneChip(
-                            scene: scene,
-                            isActive: activeScene?.id == scene.id,
-                            displays: displays
-                        ) {
-                            displayManager.applySceneState(scene.state, sceneName: scene.name)
-                        } onDelete: {
-                            sceneManager.delete(scene.id)
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(allScenes) { scene in
+                            SceneChip(
+                                scene: scene,
+                                isActive: activeScene?.id == scene.id,
+                                displays: displays
+                            ) {
+                                displayManager.applySceneState(scene.state, sceneName: scene.name)
+                            } onDelete: {
+                                sceneManager.delete(scene.id)
+                            }
+                            .id(scene.id)
                         }
                     }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 2)
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 2)
+                .onChange(of: sceneManager.userScenes.map(\.id)) { sceneIDs in
+                    guard let newSceneID = sceneIDs.last else { return }
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        proxy.scrollTo(newSceneID, anchor: .trailing)
+                    }
+                }
             }
         }
         .padding(.vertical, 10)
+    }
+
+    // MARK: - Native HiDPI Modes
+
+    private var nativeHiDPIModesSection: some View {
+        let externalDisplays = displays.filter { !$0.isBuiltin && $0.isEnabled }
+
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("NATIVE HIDPI 2×")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundColor(.secondary.opacity(0.6))
+                .padding(.horizontal, 14)
+
+            if externalDisplays.isEmpty {
+                Text("Connect an external display to choose a mode.")
+                    .font(.system(size: 11))
+                    .foregroundColor(.secondary)
+                    .padding(.horizontal, 14)
+            } else {
+                ForEach(externalDisplays) { display in
+                    nativeHiDPIModeRow(for: display)
+                }
+            }
+        }
+        .padding(.vertical, 10)
+    }
+
+    private func nativeHiDPIModeRow(for display: DisplayState) -> some View {
+        let modes = displayManager.nativeHiDPIModes(for: display.id)
+        let hardwareID = modes.first.map {
+            String(format: "%04X:%04X", $0.vendorID, $0.productID)
+        } ?? String(format: "%04X:%04X", CGDisplayVendorNumber(display.id), CGDisplayModelNumber(display.id))
+
+        return HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(display.name)
+                    .font(.system(size: 12, weight: .medium))
+                    .lineLimit(1)
+                Text("ID \(display.id) · \(hardwareID)")
+                    .font(.system(size: 10))
+                    .foregroundColor(.secondary)
+                Text(displayManager.currentDisplayModeDescription(for: display.id) ?? "Current mode unavailable")
+                    .font(.system(size: 10))
+                    .foregroundColor(.secondary.opacity(0.8))
+            }
+
+            Spacer(minLength: 4)
+
+            Button {
+                presentColorOutputGuide(for: display, hardwareID: hardwareID)
+            } label: {
+                Image(systemName: "info.circle")
+            }
+            .buttonStyle(.plain)
+            .help("RGB and YCbCr troubleshooting")
+
+            Menu {
+                if modes.isEmpty {
+                    Text("No native 2× modes advertised")
+                } else {
+                    ForEach(modes) { mode in
+                        Button {
+                            switch displayManager.enableNativeHiDPI(
+                                for: display.id,
+                                targetWidth: mode.pointWidth,
+                                targetHeight: mode.pointHeight
+                            ) {
+                            case .success:
+                                ToastManager.shared.showToast(message: "\(display.name): \(mode.pointWidth) × \(mode.pointHeight) HiDPI")
+                            case .failure(let error):
+                                displayManager.lastError = error.localizedDescription
+                            }
+                        } label: {
+                            if mode.isCurrent {
+                                Label(mode.title, systemImage: "checkmark")
+                            } else {
+                                Text(mode.title)
+                            }
+                        }
+                    }
+                }
+            } label: {
+                Label("HiDPI", systemImage: "aspectratio")
+            }
+            .menuStyle(.borderlessButton)
+            .disabled(modes.isEmpty)
+        }
+        .padding(.horizontal, 14)
+    }
+
+    private func presentColorOutputGuide(for display: DisplayState, hardwareID: String) {
+        let currentMode = displayManager.currentDisplayModeDescription(for: display.id) ?? "Unavailable"
+        let alert = NSAlert()
+        alert.messageText = "Check RGB output for \(display.name)"
+        alert.informativeText = """
+        Hardware ID: \(hardwareID)
+        Current mode: \(currentMode)
+
+        macOS does not provide this app with a supported way to read or force whether the link is using RGB Full Range or YCbCr 4:2:2.
+
+        1. In the monitor's on-screen menu, set Input Color Format to RGB if that option is available.
+        2. Connect the monitor directly to the Mac with USB-C to DisplayPort, bypassing the hub, and compare the image.
+        3. If bypassing the hub fixes text or black levels, try another adapter or cable; the hub's EDID or link negotiation may be responsible.
+        """
+        alert.addButton(withTitle: "OK")
+        alert.runModal()
     }
 
     // MARK: - Settings
@@ -350,6 +474,13 @@ struct PopoverView: View {
                 title: "Reroute Brightness Keys",
                 subtitle: "F1/F2 adjusts external display brightness",
                 isOn: $rerouteBrightnessKeys
+            )
+            Divider().padding(.vertical, 2)
+            settingsRow(
+                icon: "sun.max.fill",
+                title: "Keep Screen Awake",
+                subtitle: "Prevent display and system sleep",
+                isOn: $keepScreenAwake
             )
         }
         .padding(10)
@@ -385,38 +516,6 @@ struct PopoverView: View {
         .background(RoundedRectangle(cornerRadius: 6).fill(Color.yellow.opacity(0.1)))
     }
 
-    // MARK: - Footer
-
-    private var footerView: some View {
-        HStack {
-            Text("v\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?")")
-                .font(.system(size: 10))
-                .foregroundColor(.secondary.opacity(0.5))
-            Spacer()
-            Text("Vibe coded with Claude Code")
-                .font(.system(size: 9))
-                .foregroundColor(.secondary.opacity(0.35))
-            Spacer()
-            Button(action: onQuit) {
-                HStack(spacing: 4) {
-                    Image(systemName: "power").font(.system(size: 9))
-                    Text("Quit").font(.system(size: 11))
-                }
-                .foregroundColor(.secondary)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(
-                    RoundedRectangle(cornerRadius: 4)
-                        .fill(isHoveringQuit ? Color.primary.opacity(0.08) : Color.clear)
-                )
-            }
-            .buttonStyle(.plain)
-            .onHover { hovering in
-                withAnimation(.easeInOut(duration: 0.15)) { isHoveringQuit = hovering }
-            }
-        }
-    }
-
     // MARK: - Save Scene Dialog
 
     private func presentSaveSceneDialog() {
@@ -438,7 +537,7 @@ struct PopoverView: View {
             guard !name.isEmpty else { return }
             let state = Dictionary(uniqueKeysWithValues: displays.map { (String($0.id), $0.isEnabled) })
             let scene = DisplayScene(
-                id: "user-\(Int(Date().timeIntervalSince1970))",
+                id: "user-\(UUID().uuidString)",
                 name: name, state: state, isBuiltIn: false
             )
             sceneManager.save(scene)

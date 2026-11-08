@@ -11,9 +11,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "InternalDisplayOff", category: "AppDelegate")
 
     private var hotKeyRef: EventHotKeyRef?
+    private var restartHotKeyRef: EventHotKeyRef?
     private var carbonEventHandlerRef: EventHandlerRef?
     private var eventTap: CFMachPort?
     private var tapRunLoopSource: CFRunLoopSource?
+    private var keepAwakeActivity: NSObjectProtocol?
+    private var isRestarting = false
 
     // MARK: - App Lifecycle
 
@@ -22,6 +25,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         setupStatusItem()
         setupPopover()
         setupDisplayObserver()
+        setKeepScreenAwake(UserDefaults.standard.bool(forKey: "KeepScreenAwake"))
 
         NotificationCenter.default.addObserver(
             forName: NSNotification.Name("DisplayWillToggle"),
@@ -33,6 +37,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
 
         setupGlobalHotKey()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+            self?.displayManager.restoreSavedLayout()
+        }
     }
 
     private func setupGlobalHotKey() {
@@ -48,6 +55,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 if hkID.id == 1 {
                     DisplayManager.shared.toggleInternalDisplay()
                     (NSApp.delegate as? AppDelegate)?.updateStatusIcon()
+                } else if hkID.id == 2 {
+                    (NSApp.delegate as? AppDelegate)?.restartApplication()
                 }
             }
             return noErr
@@ -61,11 +70,26 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                                 GetApplicationEventTarget(), 0, &hotKeyRef) == noErr {
             logger.info("Registered hotkey: ⌃⌘D")
         }
+        if RegisterEventHotKey(UInt32(kVK_ANSI_R), UInt32(cmdKey | shiftKey),
+                               EventHotKeyID(signature: sig, id: 2),
+                               GetApplicationEventTarget(), 0, &restartHotKeyRef) == noErr {
+            logger.info("Registered hotkey: ⌘⇧R (restart)")
+        }
 
-        setupBrightnessKeyMonitor()
+        setupBrightnessKeyMonitor(requestAccess: false)
     }
 
-    private func setupBrightnessKeyMonitor() {
+    func brightnessKeyReroutingPreferenceDidChange(_ isEnabled: Bool) {
+        if isEnabled {
+            setupBrightnessKeyMonitor(requestAccess: true)
+        } else {
+            stopBrightnessKeyMonitor()
+        }
+    }
+
+    private func setupBrightnessKeyMonitor(requestAccess: Bool) {
+        guard UserDefaults.standard.bool(forKey: "RerouteBrightnessKeys"), eventTap == nil else { return }
+
         // IOHIDManager receives raw Consumer Control HID events directly from the keyboard
         // driver — before the OS routes them to CoreBrightness. This works even when the
         // internal display is off (where CGEventTap and NSEvent monitors don't receive events).
@@ -82,9 +106,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         // CGEventTap at the HID level receives NX_SYSDEFINED (media key) events.
         // On macOS 15+, this requires Accessibility permission. Compared to IOHIDManager
         // (which needs Input Monitoring), Accessibility is obtainable for self-signed apps.
-        let trusted = AXIsProcessTrustedWithOptions(
-            [kAXTrustedCheckOptionPrompt.takeUnretainedValue(): true] as CFDictionary
-        )
+        let trusted: Bool
+        if requestAccess {
+            trusted = AXIsProcessTrustedWithOptions(
+                [kAXTrustedCheckOptionPrompt.takeUnretainedValue(): true] as CFDictionary
+            )
+        } else {
+            trusted = AXIsProcessTrusted()
+        }
         guard trusted else {
             logger.warning("Accessibility not granted — brightness key rerouting requires Accessibility permission")
             return
@@ -136,14 +165,43 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         logger.info("CGEventTap installed for F1/F2 brightness key monitoring")
     }
 
+    private func stopBrightnessKeyMonitor() {
+        if let tap = eventTap { CGEvent.tapEnable(tap: tap, enable: false) }
+        if let source = tapRunLoopSource {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
+        }
+        eventTap = nil
+        tapRunLoopSource = nil
+    }
+
+    func setKeepScreenAwake(_ enabled: Bool) {
+        if enabled {
+            guard keepAwakeActivity == nil else { return }
+            keepAwakeActivity = ProcessInfo.processInfo.beginActivity(
+                options: [.idleSystemSleepDisabled, .idleDisplaySleepDisabled],
+                reason: "Keep the display awake while enabled in InternalDisplayOff"
+            )
+            logger.info("Keep Screen Awake enabled.")
+        } else {
+            guard let activity = keepAwakeActivity else { return }
+            ProcessInfo.processInfo.endActivity(activity)
+            keepAwakeActivity = nil
+            logger.info("Keep Screen Awake disabled.")
+        }
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         logger.info("Application terminating: restoring all displays.")
-        displayManager.forceEnableAll()
+        setKeepScreenAwake(false)
+        if !isRestarting {
+            displayManager.saveCurrentLayoutForNextLaunch()
+            displayManager.forceEnableAll()
+        }
         displayManager.cleanup()
         if let ref = hotKeyRef { UnregisterEventHotKey(ref) }
+        if let ref = restartHotKeyRef { UnregisterEventHotKey(ref) }
         if let ref = carbonEventHandlerRef { RemoveEventHandler(ref) }
-        if let tap = eventTap { CGEvent.tapEnable(tap: tap, enable: false) }
-        if let src = tapRunLoopSource { CFRunLoopRemoveSource(CFRunLoopGetMain(), src, .commonModes) }
+        stopBrightnessKeyMonitor()
     }
 
     // MARK: - Status Bar
@@ -154,6 +212,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             button.action = #selector(togglePopover(_:))
             button.target = self
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+            let image = NSImage(systemSymbolName: "display", accessibilityDescription: "Displays")
+            image?.isTemplate = true
+            button.image = image
             updateStatusIcon()
         }
     }
@@ -186,8 +247,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private func makePopoverController() -> NSHostingController<PopoverView> {
         let contentView = PopoverView(
             displayManager: displayManager,
-            sceneManager: SceneManager.shared,
-            onQuit: { NSApp.terminate(nil) }
+            sceneManager: SceneManager.shared
         )
         let hc = NSHostingController(rootView: contentView)
         hc.sizingOptions = .preferredContentSize
@@ -233,48 +293,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let totalCount = displays.count
         let isOff = displayManager.isInternalDisplayOff
 
-        let iconSize = NSSize(width: 18, height: 18)
-        let highContrastImage = NSImage(size: iconSize, flipped: false) { rect in
-            let mainColor: NSColor = (onCount < totalCount && totalCount > 0) ? .systemOrange : .white
-            let strokeColor: NSColor = mainColor == .systemOrange
-                ? .systemOrange.withAlphaComponent(0.4)
-                : NSColor.black.withAlphaComponent(0.4)
-
-            // Screen body
-            let screenRect = NSRect(x: 3, y: 7, width: 12, height: 8)
-            let screenPath = NSBezierPath(roundedRect: screenRect, xRadius: 1, yRadius: 1)
-            mainColor.setFill(); screenPath.fill()
-            strokeColor.setStroke(); screenPath.lineWidth = 0.5; screenPath.stroke()
-
-            // Base
-            let basePath = NSBezierPath()
-            basePath.move(to: NSPoint(x: 1, y: 5))
-            basePath.line(to: NSPoint(x: 17, y: 5))
-            basePath.lineWidth = 1.2; mainColor.setStroke(); basePath.stroke()
-
-            // Slash when internal is off
-            if isOff {
-                let slash = NSBezierPath()
-                slash.move(to: NSPoint(x: 4, y: 15))
-                slash.line(to: NSPoint(x: 14, y: 4))
-                NSColor.red.setStroke(); slash.lineWidth = 1.5; slash.stroke()
-            }
-
-            // Dot badge when multiple displays exist and some external is off but internal is on
-            if !isOff && onCount < totalCount && totalCount > 1 {
-                let dot = NSBezierPath(ovalIn: NSRect(x: 12, y: 12, width: 5, height: 5))
-                NSColor.systemOrange.setFill(); dot.fill()
-                NSColor.black.withAlphaComponent(0.3).setStroke()
-                dot.lineWidth = 0.5; dot.stroke()
-            }
-
-            return true
-        }
-
-        highContrastImage.isTemplate = false
-        button.image = highContrastImage
-        button.contentTintColor = nil
-
         if onCount == totalCount || totalCount == 0 {
             button.toolTip = "All Displays On (⌃⌘D toggles built-in)"
         } else if isOff {
@@ -287,13 +305,92 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     // MARK: - Actions
 
     @objc func togglePopover(_ sender: AnyObject?) {
+        if NSApp.currentEvent?.type == .rightMouseUp {
+            showStatusMenu()
+            return
+        }
         if popover.isShown { closePopover() } else { showPopover() }
+    }
+
+    private func showStatusMenu() {
+        guard let button = statusItem.button else { return }
+
+        let menu = NSMenu()
+        let controlsItem = NSMenuItem(title: "Open Display Controls", action: #selector(openPopoverFromMenu), keyEquivalent: "")
+        controlsItem.image = NSImage(systemSymbolName: "slider.horizontal.3", accessibilityDescription: nil)
+        menu.addItem(controlsItem)
+
+        let toggleDisplayItem = NSMenuItem(title: "Toggle Built-in Display", action: #selector(toggleInternalDisplayFromMenu), keyEquivalent: "")
+        toggleDisplayItem.image = NSImage(systemSymbolName: "laptopcomputer", accessibilityDescription: nil)
+        menu.addItem(toggleDisplayItem)
+
+        let enableDisplaysItem = NSMenuItem(title: "Enable All Displays", action: #selector(enableAllDisplaysFromMenu), keyEquivalent: "")
+        enableDisplaysItem.image = NSImage(systemSymbolName: "checkmark.circle", accessibilityDescription: nil)
+        menu.addItem(enableDisplaysItem)
+
+        let restartItem = NSMenuItem(title: "Restart App (⌘⇧R)", action: #selector(restartFromMenu), keyEquivalent: "")
+        restartItem.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: nil)
+        menu.addItem(restartItem)
+        menu.addItem(.separator())
+        let quitItem = NSMenuItem(title: "Quit InternalDisplayOff", action: #selector(quitFromMenu), keyEquivalent: "q")
+        quitItem.image = NSImage(systemSymbolName: "power", accessibilityDescription: nil)
+        menu.addItem(quitItem)
+
+        for item in menu.items {
+            item.target = self
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.height), in: button)
+    }
+
+    @objc private func openPopoverFromMenu() {
+        showPopover()
+    }
+
+    @objc private func toggleInternalDisplayFromMenu() {
+        displayManager.toggleInternalDisplay()
+    }
+
+    @objc private func enableAllDisplaysFromMenu() {
+        displayManager.enableAll()
+    }
+
+    @objc private func quitFromMenu() {
+        NSApp.terminate(nil)
+    }
+
+    @objc private func restartFromMenu() {
+        restartApplication()
+    }
+
+    func restartApplication() {
+        guard !isRestarting else { return }
+        isRestarting = true
+        closePopover()
+        displayManager.saveCurrentLayoutForNextLaunch()
+        displayManager.forceEnableAll()
+
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.createsNewApplicationInstance = true
+        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration) { [weak self] application, error in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                guard application != nil else {
+                    self.isRestarting = false
+                    if let error {
+                        self.logger.error("Could not restart app: \(error.localizedDescription, privacy: .public)")
+                    }
+                    return
+                }
+                NSApp.terminate(nil)
+            }
+        }
     }
 
     func showPopover() {
         guard let button = statusItem.button else { return }
         displayManager.refreshDisplayInfo()
         LaunchManager.shared.refreshStatus()
+        setupBrightnessKeyMonitor(requestAccess: false)
         // Fresh controller every open — stops background @ObservedObject
         // subscriptions and Core Animation loops from the previous session.
         popover.contentViewController = makePopoverController()
