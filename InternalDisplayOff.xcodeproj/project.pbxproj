@@ -12,8 +12,12 @@
 		AA00000000000000000002 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB00000000000000000002 /* AppDelegate.swift */; };
 		AA00000000000000000003 /* DisplayManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB00000000000000000003 /* DisplayManager.swift */; };
 		AA00000000000000000004 /* PopoverView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB00000000000000000004 /* PopoverView.swift */; };
+		AA00000000000000000012 /* DisplayMapView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB00000000000000000012 /* DisplayMapView.swift */; };
+		AA00000000000000000013 /* SceneListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB00000000000000000013 /* SceneListView.swift */; };
 		AA00000000000000000008 /* LaunchManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB00000000000000000008 /* LaunchManager.swift */; };
 		AA0000000000000000000A /* SceneManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000A /* SceneManager.swift */; };
+		AA0000000000000000000B /* AutoQuitManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000B /* AutoQuitManager.swift */; };
+		AA0000000000000000000C /* BrightnessController.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000C /* BrightnessController.swift */; };
 		AA00000000000000000009 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = AB00000000000000000009 /* Assets.xcassets */; };
 /* End PBXBuildFile section */
 
@@ -23,11 +27,15 @@
 		AB00000000000000000002 /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
 		AB00000000000000000003 /* DisplayManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DisplayManager.swift; sourceTree = "<group>"; };
 		AB00000000000000000004 /* PopoverView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PopoverView.swift; sourceTree = "<group>"; };
+		AB00000000000000000012 /* DisplayMapView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DisplayMapView.swift; sourceTree = "<group>"; };
+		AB00000000000000000013 /* SceneListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SceneListView.swift; sourceTree = "<group>"; };
 		AB00000000000000000005 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		AB00000000000000000006 /* InternalDisplayOff.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = InternalDisplayOff.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		AB00000000000000000008 /* LaunchManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LaunchManager.swift; sourceTree = "<group>"; };
 		AB00000000000000000009 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		AB0000000000000000000A /* SceneManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SceneManager.swift; sourceTree = "<group>"; };
+		AB0000000000000000000B /* AutoQuitManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutoQuitManager.swift; sourceTree = "<group>"; };
+		AB0000000000000000000C /* BrightnessController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrightnessController.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -58,8 +66,12 @@
 				AB00000000000000000002 /* AppDelegate.swift */,
 				AB00000000000000000003 /* DisplayManager.swift */,
 				AB00000000000000000004 /* PopoverView.swift */,
+				AB00000000000000000012 /* DisplayMapView.swift */,
+				AB00000000000000000013 /* SceneListView.swift */,
 				AB00000000000000000008 /* LaunchManager.swift */,
 				AB0000000000000000000A /* SceneManager.swift */,
+				AB0000000000000000000B /* AutoQuitManager.swift */,
+				AB0000000000000000000C /* BrightnessController.swift */,
 			);
 			path = Sources;
 			sourceTree = "<group>";
@@ -150,8 +162,12 @@
 				AA00000000000000000003 /* DisplayManager.swift in Sources */,
 				529916292FB16DA4000C53D8 /* ToastManager.swift in Sources */,
 				AA00000000000000000004 /* PopoverView.swift in Sources */,
+				AA00000000000000000012 /* DisplayMapView.swift in Sources */,
+				AA00000000000000000013 /* SceneListView.swift in Sources */,
 				AA00000000000000000008 /* LaunchManager.swift in Sources */,
 				AA0000000000000000000A /* SceneManager.swift in Sources */,
+				AA0000000000000000000B /* AutoQuitManager.swift in Sources */,
+				AA0000000000000000000C /* BrightnessController.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

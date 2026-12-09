@@ -3,6 +3,9 @@ import SwiftUI
 import Carbon
 import Combine
 import OSLog
+
+private var brightnessEventTap: CFMachPort?
+
 class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var statusItem: NSStatusItem!
     private var popover: NSPopover!
@@ -26,15 +29,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         setupPopover()
         setupDisplayObserver()
         setKeepScreenAwake(UserDefaults.standard.bool(forKey: "KeepScreenAwake"))
-
-        NotificationCenter.default.addObserver(
-            forName: NSNotification.Name("DisplayWillToggle"),
-            object: nil, queue: .main
-        ) { _ in
-            if let popover = self.popover, popover.isShown {
-                popover.performClose(nil)
-            }
-        }
+        AutoQuitManager.shared.setEnabled(UserDefaults.standard.bool(forKey: "QuitAppsWithoutWindows"))
 
         setupGlobalHotKey()
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
@@ -122,14 +117,18 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         // NX_SYSDEFINED = 14; matches NSEvent.EventType.systemDefined media-key events.
         let eventMask = CGEventMask(1 << 14)
         let callback: CGEventTapCallBack = { _, type, event, _ in
-            guard type.rawValue == 14 else { return Unmanaged.passRetained(event) }
+            if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+                if let tap = brightnessEventTap { CGEvent.tapEnable(tap: tap, enable: true) }
+                return Unmanaged.passUnretained(event)
+            }
+            guard type.rawValue == 14 else { return Unmanaged.passUnretained(event) }
             let nsEvent = NSEvent(cgEvent: event)
             // NX_SUBTYPE_AUX_CONTROL_BUTTONS = 8 (media key subtype)
             guard nsEvent?.subtype.rawValue == 8,
                   nsEvent?.data2 != 0,
                   UserDefaults.standard.bool(forKey: "RerouteBrightnessKeys"),
                   DisplayManager.shared.isInternalDisplayOff else {
-                return Unmanaged.passRetained(event)
+                return Unmanaged.passUnretained(event)
             }
 
             let keyCode = Int((nsEvent?.data1 ?? 0) >> 16) & 0xFF
@@ -141,14 +140,13 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                     BrightnessController.shared.adjustAllExternalBrightness(increase: increase)
                 }
             }
-            return Unmanaged.passRetained(event)
+            return Unmanaged.passUnretained(event)
         }
 
-        // kCGHIDEventTap=0, kCGHeadInsertEventTap=0, kCGEventTapOptionListenOnly=1
         guard let tap = CGEvent.tapCreate(
-            tap: CGEventTapLocation(rawValue: 0)!,
-            place: CGEventTapPlacement(rawValue: 0)!,
-            options: CGEventTapOptions(rawValue: 1)!,
+            tap: .cghidEventTap,
+            place: .headInsertEventTap,
+            options: .listenOnly,
             eventsOfInterest: eventMask,
             callback: callback,
             userInfo: nil
@@ -161,6 +159,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         CFRunLoopAddSource(CFRunLoopGetMain(), src, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
         eventTap = tap
+        brightnessEventTap = tap
         tapRunLoopSource = src
         logger.info("CGEventTap installed for F1/F2 brightness key monitoring")
     }
@@ -171,6 +170,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
         }
         eventTap = nil
+        brightnessEventTap = nil
         tapRunLoopSource = nil
     }
 
@@ -193,6 +193,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         logger.info("Application terminating: restoring all displays.")
         setKeepScreenAwake(false)
+        AutoQuitManager.shared.setEnabled(false)
+        displayManager.teardownAllVirtualHiDPIDisplays()
         if !isRestarting {
             displayManager.saveCurrentLayoutForNextLaunch()
             displayManager.forceEnableAll()
@@ -235,9 +237,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     // MARK: - NSPopoverDelegate
 
     func popoverDidClose(_ notification: Notification) {
-        // Deallocate the hosting controller regardless of HOW the popover closed
-        // (explicit close, transient click-outside, or DisplayWillToggle). Without
-        // this, transient closes leave the NSHostingController alive indefinitely,
+        // Deallocate the hosting controller regardless of how the popover closed.
+        // Without this, transient closes leave the NSHostingController alive indefinitely,
         // keeping @ObservedObject subscriptions active and burning ~9% CPU.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
             self?.popover.contentViewController = nil
@@ -261,10 +262,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             forName: NSApplication.didChangeScreenParametersNotification,
             object: nil, queue: .main
         ) { [weak self] _ in
-            // Close any open popover before the screen layout changes: a stale anchor
-            // position causes the popover to appear at wrong coordinates and breaks
-            // the transient auto-dismiss (clicks don't land on the popover's new window).
-            self?.closePopover()
             self?.displayManager.refreshDisplayInfo()
         }
 
@@ -293,6 +290,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let totalCount = displays.count
         let isOff = displayManager.isInternalDisplayOff
 
+        let symbolName = !isOff && totalCount > 1 && onCount == totalCount ? "display.2" : "display"
+
+        if let image = NSImage(systemSymbolName: symbolName, accessibilityDescription: "Displays")?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 14.5, weight: .regular)) {
+            image.isTemplate = true
+            button.image = image
+        }
+
         if onCount == totalCount || totalCount == 0 {
             button.toolTip = "All Displays On (⌃⌘D toggles built-in)"
         } else if isOff {
@@ -320,7 +325,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         controlsItem.image = NSImage(systemSymbolName: "slider.horizontal.3", accessibilityDescription: nil)
         menu.addItem(controlsItem)
 
-        let toggleDisplayItem = NSMenuItem(title: "Toggle Built-in Display", action: #selector(toggleInternalDisplayFromMenu), keyEquivalent: "")
+        let toggleDisplayItem = NSMenuItem(title: "Toggle Built-in Display", action: #selector(toggleInternalDisplayFromMenu), keyEquivalent: "d")
+        toggleDisplayItem.keyEquivalentModifierMask = [.command, .control]
         toggleDisplayItem.image = NSImage(systemSymbolName: "laptopcomputer", accessibilityDescription: nil)
         menu.addItem(toggleDisplayItem)
 
@@ -328,7 +334,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         enableDisplaysItem.image = NSImage(systemSymbolName: "checkmark.circle", accessibilityDescription: nil)
         menu.addItem(enableDisplaysItem)
 
-        let restartItem = NSMenuItem(title: "Restart App (⌘⇧R)", action: #selector(restartFromMenu), keyEquivalent: "")
+        let restartItem = NSMenuItem(title: "Restart App", action: #selector(restartFromMenu), keyEquivalent: "r")
+        restartItem.keyEquivalentModifierMask = [.command, .shift]
         restartItem.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: nil)
         menu.addItem(restartItem)
         menu.addItem(.separator())

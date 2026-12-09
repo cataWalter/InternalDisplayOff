@@ -160,8 +160,8 @@ final class BrightnessController {
     private func ddcSet(_ svc: UnsafeMutableRawPointer, value: Int) {
         guard let write = avWrite else { return }
         let vcp = Self.vcpBrightness
-        let hi = UInt8(value >> 8)
-        let lo = UInt8(value & 0xFF)
+        let hi = UInt8(truncatingIfNeeded: value >> 8)
+        let lo = UInt8(truncatingIfNeeded: value)
         var req: [UInt8] = [0x84, 0x03, vcp, hi, lo, 0x00]
         req[5] = ddcChecksum([0x84, 0x03, vcp, hi, lo])
         let reqLen = req.count

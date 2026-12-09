@@ -42,8 +42,8 @@ chmod +x build.sh
 # Run it
 open build/InternalDisplayOff.app
 
-# Or install to Applications
-cp -r build/InternalDisplayOff.app /Applications/
+# Or install to /Applications and relaunch
+./build.sh --install
 ```
 
 **Requirements:**
@@ -77,6 +77,7 @@ Grant the following permissions on first launch:
 - The app **will not** disable the internal display if no external display is detected
 - The app **automatically re-enables** the internal display when it quits
 - If something goes wrong, simply quit the app from the menubar
+- Known limitation: if the built-in display does not come back after all external displays are unplugged, use **Retry** in the popover. The root cause (CGError 1014) is not yet resolved.
 
 ## Technical Notes
 
@@ -103,7 +104,6 @@ Grant the following permissions on first launch:
 - **Spatial map:** The popover shows a live spatial map of your displays, mirroring their real-world arrangement. Tap any display thumbnail to stage a change.
 - **Draft / Apply workflow:** Display changes are staged as a draft before being applied. Tap displays to toggle their intended state, then hit **Apply** to commit or **Reset** to cancel.
 - **Display scenes:** Save any display arrangement as a named scene and restore it with one click. Scenes are persisted across launches.
-- **Built-in scenes:** Automatically generated scenes that adapt to your connected hardware — *All Displays*, *Focus on [size]* (one per external), *Internal Only*, and *Externals Only*.
 - **SkyLight API fallback:** Now resolves `SLSConfigureDisplayEnabled` from the SkyLight private framework first, falling back to `CGSConfigureDisplayEnabled`, improving compatibility across macOS versions.
 - **`DisplayState` model:** Displays are represented with name, physical size (inches), resolution, spatial frame, built-in flag, and enabled state.
 - **`SceneManager`:** New class managing scene persistence via `UserDefaults`, with separate built-in and user scene lists.

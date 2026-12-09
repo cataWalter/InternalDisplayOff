@@ -47,8 +47,11 @@ swiftc \
     Sources/BrightnessController.swift \
     Sources/DisplayManager.swift \
     Sources/SceneManager.swift \
+    Sources/AutoQuitManager.swift \
     Sources/LaunchManager.swift \
     Sources/ToastManager.swift \
+    Sources/DisplayMapView.swift \
+    Sources/SceneListView.swift \
     Sources/PopoverView.swift \
     Sources/AppDelegate.swift \
     Sources/InternalDisplayOffApp.swift

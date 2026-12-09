@@ -1,92 +1,157 @@
 import Cocoa
 
-class ToastManager {
-    static let shared = ToastManager()
-    private var window: NSWindow?
+enum ToastType {
+    case success
+    case error
+    case info
+}
 
-    func showToast(message: String) {
+final class ToastManager {
+    static let shared = ToastManager()
+
+    private var panel: NSPanel?
+    private var dismissWork: DispatchWorkItem?
+
+    func showToast(message: String, type: ToastType = .success) {
         let show = UserDefaults.standard.object(forKey: "ShowStatusNotifications") as? Bool ?? true
         guard show else { return }
-        
+
         DispatchQueue.main.async {
-            self.displayToast(message: message)
+            self.displayToast(message: message, type: type)
         }
     }
 
-    private func displayToast(message: String) {
-        if let existingWindow = window {
-            existingWindow.close()
+    private func displayToast(message: String, type: ToastType) {
+        dismissWork?.cancel()
+        panel?.orderOut(nil)
+
+        let content = makeContent(message: message, type: type)
+        let panel = makePanel()
+        panel.contentView = content
+        let size = content.fittingSize
+        panel.setContentSize(size)
+        content.layer?.cornerRadius = size.height / 2
+
+        let mouseLocation = NSEvent.mouseLocation
+        let screen = NSScreen.screens.first(where: { $0.frame.contains(mouseLocation) }) ?? NSScreen.main
+        let targetOrigin: NSPoint
+        if let visibleFrame = screen?.visibleFrame {
+            targetOrigin = NSPoint(x: visibleFrame.midX - size.width / 2, y: visibleFrame.minY + 56)
+        } else {
+            targetOrigin = .zero
         }
 
+        let startOrigin = NSPoint(x: targetOrigin.x, y: targetOrigin.y - 10)
+        panel.setFrameOrigin(startOrigin)
+        panel.alphaValue = 0
+        panel.orderFrontRegardless()
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.22
+            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            panel.animator().alphaValue = 1
+            panel.animator().setFrameOrigin(targetOrigin)
+        }
+
+        self.panel = panel
+        let work = DispatchWorkItem { [weak self] in self?.dismiss(panel) }
+        dismissWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0, execute: work)
+    }
+
+    private func dismiss(_ panel: NSPanel) {
+        if self.panel === panel { self.panel = nil }
+        let endOrigin = NSPoint(x: panel.frame.origin.x, y: panel.frame.origin.y - 6)
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = 0.22
+            context.timingFunction = CAMediaTimingFunction(name: .easeIn)
+            panel.animator().alphaValue = 0
+            panel.animator().setFrameOrigin(endOrigin)
+        }, completionHandler: {
+            panel.orderOut(nil)
+        })
+    }
+
+    private func makePanel() -> NSPanel {
         let panel = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 300, height: 46),
+            contentRect: .zero,
             styleMask: [.nonactivatingPanel, .fullSizeContentView, .borderless],
             backing: .buffered,
             defer: false
         )
-        
-        // Use a very high level to ensure it is visible over everything
+        panel.appearance = NSAppearance(named: .darkAqua)
         panel.level = .popUpMenu
-        panel.collectionBehavior = [.canJoinAllSpaces, .ignoresCycle, .stationary]
+        panel.collectionBehavior = [.canJoinAllSpaces, .ignoresCycle, .stationary, .fullScreenAuxiliary]
         panel.backgroundColor = .clear
         panel.isOpaque = false
         panel.hasShadow = true
         panel.ignoresMouseEvents = true
-        
-        let visualEffect = NSVisualEffectView()
-        visualEffect.material = .hudWindow
-        visualEffect.state = .active
-        visualEffect.blendingMode = .behindWindow
-        visualEffect.wantsLayer = true
-        visualEffect.layer?.cornerRadius = 23
-        visualEffect.layer?.masksToBounds = true
-        
-        let label = NSTextField(labelWithString: message)
-        label.font = .systemFont(ofSize: 14, weight: .medium)
-        label.textColor = .white
-        label.alignment = .center
-        label.translatesAutoresizingMaskIntoConstraints = false
-        
-        visualEffect.addSubview(label)
+        panel.isReleasedWhenClosed = false
+        return panel
+    }
+
+    private func makeContent(message: String, type: ToastType) -> NSView {
+        let background = NSVisualEffectView()
+        background.material = .hudWindow
+        background.blendingMode = .behindWindow
+        background.state = .active
+        background.wantsLayer = true
+        background.layer?.cornerRadius = 18
+        background.layer?.masksToBounds = true
+        background.layer?.borderWidth = 0.5
+        background.layer?.borderColor = NSColor.white.withAlphaComponent(0.14).cgColor
+
+        let symbol: String
+        let tint: NSColor
+        switch type {
+        case .success:
+            symbol = "checkmark.circle.fill"
+            tint = .systemGreen
+        case .error:
+            symbol = "exclamationmark.triangle.fill"
+            tint = .systemOrange
+        case .info:
+            symbol = "info.circle.fill"
+            tint = .controlAccentColor
+        }
+
+        let iconBadge = NSView()
+        iconBadge.wantsLayer = true
+        iconBadge.layer?.cornerRadius = 11
+        iconBadge.layer?.backgroundColor = tint.withAlphaComponent(0.18).cgColor
+        iconBadge.translatesAutoresizingMaskIntoConstraints = false
+
+        let icon = NSImageView()
+        icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+        icon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 12.5, weight: .semibold)
+        icon.contentTintColor = tint
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        iconBadge.addSubview(icon)
         NSLayoutConstraint.activate([
-            label.centerXAnchor.constraint(equalTo: visualEffect.centerXAnchor),
-            label.centerYAnchor.constraint(equalTo: visualEffect.centerYAnchor)
+            iconBadge.widthAnchor.constraint(equalToConstant: 22),
+            iconBadge.heightAnchor.constraint(equalToConstant: 22),
+            icon.centerXAnchor.constraint(equalTo: iconBadge.centerXAnchor),
+            icon.centerYAnchor.constraint(equalTo: iconBadge.centerYAnchor)
         ])
-        
-        panel.contentView = visualEffect
-        
-        // Prefer the screen under the cursor — it's always on an active display
-        // and updates immediately after reconfiguration. NSScreen.main can briefly
-        // point to a display that was just disabled, placing the toast off-screen.
-        let mouseLocation = NSEvent.mouseLocation
-        let screen = NSScreen.screens.first(where: {
-            NSMouseInRect(mouseLocation, $0.frame, false)
-        }) ?? NSScreen.main
-        if let screen = screen {
-            let screenFrame = screen.visibleFrame
-            let panelFrame = panel.frame
-            let x = screenFrame.midX - panelFrame.width / 2
-            let y = screenFrame.minY + 60
-            panel.setFrameOrigin(NSPoint(x: x, y: y))
-        }
-        
-        panel.alphaValue = 0
-        panel.orderFrontRegardless()
-        
-        NSAnimationContext.runAnimationGroup({ context in
-            context.duration = 0.2
-            panel.animator().alphaValue = 1.0
-        }) {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
-                NSAnimationContext.runAnimationGroup({ context in
-                    context.duration = 0.3
-                    panel.animator().alphaValue = 0.0
-                }) {
-                    panel.close()
-                }
-            }
-        }
-        
-        self.window = panel
+
+        let label = NSTextField(labelWithString: message)
+        label.font = .systemFont(ofSize: 12.5, weight: .medium)
+        label.textColor = .labelColor
+        label.lineBreakMode = .byTruncatingTail
+
+        let stack = NSStackView(views: [iconBadge, label])
+        stack.orientation = .horizontal
+        stack.alignment = .centerY
+        stack.spacing = 8
+        stack.edgeInsets = NSEdgeInsets(top: 7, left: 10, bottom: 7, right: 15)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+
+        background.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: background.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: background.bottomAnchor),
+            stack.leadingAnchor.constraint(equalTo: background.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: background.trailingAnchor)
+        ])
+        return background
     }
 }
