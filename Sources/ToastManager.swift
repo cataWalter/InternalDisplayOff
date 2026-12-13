@@ -6,22 +6,33 @@ enum ToastType {
     case info
 }
 
-final class ToastManager {
+// Panels are main-thread UI objects; the singleton reference itself is immutable.
+final class ToastManager: @unchecked Sendable {
     static let shared = ToastManager()
 
     private var panel: NSPanel?
     private var dismissWork: DispatchWorkItem?
 
     func showToast(message: String, type: ToastType = .success) {
-        let show = UserDefaults.standard.object(forKey: "ShowStatusNotifications") as? Bool ?? true
+        let show = UserDefaults.standard.object(forKey: DefaultsKey.showStatusNotifications) as? Bool ?? true
         guard show else { return }
 
-        DispatchQueue.main.async {
+        DispatchQueue.main.async { [self] in
             self.displayToast(message: message, type: type)
         }
     }
 
-    private func displayToast(message: String, type: ToastType) {
+    // All AppKit panel access below runs on the main queue via showToast's
+    // dispatch. It is annotated nonisolated so callers off the main actor
+    // (e.g. DisplayManager background callbacks) can invoke it safely.
+    nonisolated private func displayToast(message: String, type: ToastType) {
+        MainActor.assumeIsolated {
+            _displayToastOnMain(message: message, type: type)
+        }
+    }
+
+    @MainActor
+    private func _displayToastOnMain(message: String, type: ToastType) {
         dismissWork?.cancel()
         panel?.orderOut(nil)
 
@@ -58,6 +69,7 @@ final class ToastManager {
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.0, execute: work)
     }
 
+    @MainActor
     private func dismiss(_ panel: NSPanel) {
         if self.panel === panel { self.panel = nil }
         let endOrigin = NSPoint(x: panel.frame.origin.x, y: panel.frame.origin.y - 6)
@@ -67,10 +79,15 @@ final class ToastManager {
             panel.animator().alphaValue = 0
             panel.animator().setFrameOrigin(endOrigin)
         }, completionHandler: {
-            panel.orderOut(nil)
+            // The animation completion handler runs on the main thread but is
+            // not statically known to the compiler; hop back to the main actor.
+            Task { @MainActor in
+                panel.orderOut(nil)
+            }
         })
     }
 
+    @MainActor
     private func makePanel() -> NSPanel {
         let panel = NSPanel(
             contentRect: .zero,
@@ -89,6 +106,7 @@ final class ToastManager {
         return panel
     }
 
+    @MainActor
     private func makeContent(message: String, type: ToastType) -> NSView {
         let background = NSVisualEffectView()
         background.material = .hudWindow

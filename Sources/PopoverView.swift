@@ -7,7 +7,7 @@ enum PopoverTab: String, CaseIterable {
 }
 
 private struct ContentHeightKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
+    nonisolated(unsafe) static var defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
         value = max(value, nextValue())
     }
@@ -20,7 +20,7 @@ struct PopoverView: View {
 
     @Environment(\.colorScheme) private var colorScheme
 
-    @AppStorage("ShowStatusNotifications") private var showNotifications = true
+    @AppStorage(DefaultsKey.showStatusNotifications) private var showNotifications = true
     @AppStorage("RerouteBrightnessKeys") private var rerouteBrightnessKeys = false
     @AppStorage("KeepScreenAwake") private var keepScreenAwake = false
     @AppStorage("QuitAppsWithoutWindows") private var quitAppsWithoutWindows = false

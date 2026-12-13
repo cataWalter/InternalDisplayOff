@@ -7,12 +7,12 @@ struct DisplayScene: Identifiable, Codable {
     var state: [String: Bool]  // String(CGDirectDisplayID) -> isEnabled
 }
 
-class SceneManager: ObservableObject {
+final class SceneManager: ObservableObject, @unchecked Sendable {
     static let shared = SceneManager()
 
     @Published var userScenes: [DisplayScene] = []
 
-    private let defaultsKey = "SavedUserScenes"
+    private let defaultsKey = DefaultsKey.savedUserScenes
 
     private init() {
         loadFromUserDefaults()
@@ -20,6 +20,12 @@ class SceneManager: ObservableObject {
 
     // Returns the scene whose on/off state exactly matches all current displays.
     func matchedScene(displays: [DisplayState], among scenes: [DisplayScene]) -> DisplayScene? {
+        Self.matchedScene(displays: displays, among: scenes)
+    }
+
+    /// Pure matching logic, exposed for unit tests. A scene matches only when every
+    /// currently connected display has the exact on/off state recorded in the scene.
+    static func matchedScene(displays: [DisplayState], among scenes: [DisplayScene]) -> DisplayScene? {
         scenes.first { scene in
             displays.allSatisfy { d in scene.state[String(d.id)] == d.isEnabled }
         }

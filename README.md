@@ -51,6 +51,17 @@ open build/InternalDisplayOff.app
 - Xcode Command Line Tools (`xcode-select --install`)
 - An external display connected (for the toggle to work)
 
+## Tests & CI
+
+The project has a SwiftPM manifest (`Package.swift`) used for building and testing — the distributable `.app` is still produced by `build.sh`:
+
+```bash
+swift build   # compile the app sources
+swift test    # run the unit test suite (Tests/InternalDisplayOffTests)
+```
+
+Tests cover the pure logic that is safe to verify without display hardware: headless placeholder detection, saved-layout safety filtering, scene matching, and exclusion-list parsing. CI (`.github/workflows/ci.yml`) runs build + test + bundle verification on macOS 14 and 15 for every push and PR.
+
 ## Permissions
 
 Grant the following permissions on first launch:
@@ -82,11 +93,26 @@ Grant the following permissions on first launch:
 ## Technical Notes
 
 - Uses `CGSConfigureDisplayEnabled` (private API) — not App Store compatible, but works great for personal use
-- The internal display ID is cached on launch and backed up to `~/.internal_display_backup_id` so it can be restored even after being disabled or across reboots
+- The internal display ID is cached on launch and backed up to `~/Library/Application Support/InternalDisplayOff/` (migrated from the legacy `~/.internal_display_backup_id` dotfile automatically) so it can be restored even after being disabled or across reboots
 - Uses `CGGetOnlineDisplayList` to detect displays (includes disabled ones)
-- To update the displayed version, edit `CFBundleShortVersionString` in `Resources/Info.plist`
+- The version shown in the popover is stamped at build time: `VERSION.md` holds the version and `build.sh` injects it (plus the git build number) into `Info.plist`
+
+## Privacy
+
+- **No network access** — the app never connects to the internet; there are no analytics, telemetry, update checks, or crash reporting
+- All state (scenes, preferences, backup display ID) is stored locally on your Mac
 
 ## Changelog
+
+### v1.1.0
+- **Accessibility onboarding:** First-launch explainer window guiding you through the Accessibility permission grant, with deep-link to System Settings.
+- **About window:** Version/build info is now visible from the About menu item, read from the app bundle.
+- **Version stamping:** `build.sh` now stamps `CFBundleShortVersionString` (from `VERSION.md`) and `CFBundleVersion` (git commit count) into the built bundle automatically.
+- **Config-file safety:** Display-layout backups migrated out of a hidden dotfile into `~/Library/Application Support/InternalDisplayOff/`.
+- **Strict concurrency:** Codebase compiles under `-strict-concurrency=complete` with zero warnings.
+- **Tests & CI:** Added a SwiftPM manifest, 31 unit tests, and a GitHub Actions workflow (macOS 14/15) that builds, tests, and verifies the bundle on every push.
+- **Refactor:** Split the `DisplayManager` monolith into `DisplayTypes.swift` (state/resolution models) and `PrivateAPI.swift` (SkyLight/CoreDisplay helpers); extracted `BrightnessKeyMonitor` and a `DefaultsKey` enum for UserDefaults keys.
+- **Code signing:** Built bundle is signed with a stable local identity so TCC permissions survive rebuilds.
 
 ### v1.02
 - **Sleep/wake persistence:** Internal display off state is now saved before sleep and automatically re-applied 2 seconds after wake, so the setting no longer resets after locking the screen or sleeping.

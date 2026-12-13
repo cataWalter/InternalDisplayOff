@@ -3,211 +3,35 @@ import CoreGraphics
 import AppKit
 import OSLog
 
-// MARK: - DisplayState
-
-struct DisplayState: Identifiable, Equatable {
-    let id: CGDirectDisplayID
-    let name: String
-    let isBuiltin: Bool
-    let physicalSizeInches: Double
-    let resolution: CGSize
-    var frame: CGRect
-    var isEnabled: Bool
-
-    var sizeLabel: String {
-        physicalSizeInches > 0 ? "\(Int(physicalSizeInches.rounded()))\"" : (isBuiltin ? "Built-in" : "Display")
-    }
-}
-
-struct DisplayResolutionMode: Identifiable {
-    enum Kind {
-        case nativeHiDPI
-        case virtualHiDPI
-        case standard
-    }
-
-    let displayID: CGDirectDisplayID
-    let vendorID: UInt32
-    let productID: UInt32
-    let pointWidth: Int
-    let pointHeight: Int
-    let pixelWidth: Int
-    let pixelHeight: Int
-    let refreshRate: Double
-    let ioModeID: Int32
-    let kind: Kind
-    let isCurrent: Bool
-    fileprivate let mode: CGDisplayMode?
-
-    var isHiDPI: Bool { kind != .standard }
-
-    var id: String {
-        let kindTag = kind == .virtualHiDPI ? "v" : (kind == .nativeHiDPI ? "h" : "s")
-        return "\(displayID)-\(kindTag)-\(ioModeID)-\(pointWidth)x\(pointHeight)-\(pixelWidth)x\(pixelHeight)-\(Int((refreshRate * 1000).rounded()))"
-    }
-
-    var title: String {
-        let refresh = refreshRate > 0 ? String(format: " · %.2g Hz", refreshRate) : ""
-        return "\(pointWidth) × \(pointHeight) pt · \(pixelWidth) × \(pixelHeight) px\(refresh)"
-    }
-}
-
-struct GroupedDisplayModes {
-    let hiDPI: [DisplayResolutionMode]
-    let standard: [DisplayResolutionMode]
-    let zoomed: [DisplayResolutionMode]
-
-    var isEmpty: Bool { hiDPI.isEmpty && standard.isEmpty && zoomed.isEmpty }
-}
-
-struct CurrentDisplayModeInfo {
-    let pointWidth: Int
-    let pointHeight: Int
-    let pixelWidth: Int
-    let pixelHeight: Int
-    let refreshRate: Double
-    let isHiDPI: Bool
-
-    var shortResolution: String { "\(pointWidth)×\(pointHeight)" }
-    var pixelResolution: String { "\(pixelWidth) × \(pixelHeight) px" }
-    var refreshLabel: String? {
-        refreshRate > 0 ? String(format: "%.2g Hz", refreshRate) : nil
-    }
-}
-
-private final class VirtualHiDPISession {
-    let physicalDisplayID: CGDirectDisplayID
-    let virtualDisplay: NSObject
-    let virtualDisplayID: CGDirectDisplayID
-    let pointWidth: Int
-    let pointHeight: Int
-    let refreshRate: Double
-
-    init(
-        physicalDisplayID: CGDirectDisplayID,
-        virtualDisplay: NSObject,
-        virtualDisplayID: CGDirectDisplayID,
-        pointWidth: Int,
-        pointHeight: Int,
-        refreshRate: Double
-    ) {
-        self.physicalDisplayID = physicalDisplayID
-        self.virtualDisplay = virtualDisplay
-        self.virtualDisplayID = virtualDisplayID
-        self.pointWidth = pointWidth
-        self.pointHeight = pointHeight
-        self.refreshRate = refreshRate
-    }
-}
-
-private struct CachedPhysicalDisplayInfo {
-    let nativeWidth: Int
-    let nativeHeight: Int
-    let nativeRefreshRate: Double
-    let usableModes: [CGDisplayMode]
-}
-
-private enum DisplayResolutionError: LocalizedError {
-    case builtInDisplay
-    case displayOffline
-    case modeUnavailable(Int, Int)
-    case applyFailed(CGError, String)
-    case virtualDisplayTeardownFailed(CGError)
-    case virtualDisplayUnavailable
-    case managedByBetterDisplay
-
-    var errorDescription: String? {
-        switch self {
-        case .builtInDisplay:
-            return "Resolution selection is available for external displays only."
-        case .displayOffline:
-            return "The selected display is no longer online."
-        case .modeUnavailable(let width, let height):
-            return "The resolution \(width) × \(height) is not available for this display."
-        case .applyFailed(let error, let operation):
-            return "macOS could not \(operation) (error \(error.rawValue))."
-        case .virtualDisplayTeardownFailed(let error):
-            return "macOS could not switch away from the HiDPI mode (error \(error.rawValue))."
-        case .virtualDisplayUnavailable:
-            return "macOS could not create a HiDPI virtual display for this monitor."
-        case .managedByBetterDisplay:
-            return "BetterDisplay is running and controls this display's resolution."
-        }
-    }
-}
-
-// MARK: - Private API Helper
-
-private class PrivateAPI {
-    typealias SLSConfigureDisplayEnabledFunc = @convention(c) (OpaquePointer?, CGDirectDisplayID, Int32) -> CGError
-    typealias CoreDisplayInfoDictFunc = @convention(c) (CGDirectDisplayID) -> Unmanaged<CFDictionary>?
-
-    static let skyLight = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY)
-    static let coreDisplay = dlopen("/System/Library/Frameworks/CoreDisplay.framework/CoreDisplay", RTLD_LAZY)
-
-    static let ConfigureDisplayEnabled: SLSConfigureDisplayEnabledFunc? = {
-        guard skyLight != nil else { return nil }
-        let names = ["SLSConfigureDisplayEnabled", "CGSConfigureDisplayEnabled"]
-        for name in names {
-            if let sym = dlsym(skyLight, name) {
-                logger.debug("Found private API: \(name)")
-                return unsafeBitCast(sym, to: SLSConfigureDisplayEnabledFunc.self)
-            }
-        }
-        return nil
-    }()
-
-    static let DisplayCreateInfoDictionary: CoreDisplayInfoDictFunc? = {
-        guard let coreDisplay, let sym = dlsym(coreDisplay, "CoreDisplay_DisplayCreateInfoDictionary") else { return nil }
-        return unsafeBitCast(sym, to: CoreDisplayInfoDictFunc.self)
-    }()
-
-    static func displayInfoDictionary(for displayID: CGDirectDisplayID) -> [String: Any]? {
-        DisplayCreateInfoDictionary?(displayID)?.takeRetainedValue() as? [String: Any]
-    }
-}
-
-private let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "InternalDisplayOff", category: "DisplayManager")
-
-private func displayReconfigurationCallBack(display: CGDirectDisplayID, flags: CGDisplayChangeSummaryFlags, userInfo: UnsafeMutableRawPointer?) {
-    guard let userInfo = userInfo else { return }
-    let manager = Unmanaged<DisplayManager>.fromOpaque(userInfo).takeUnretainedValue()
-    if manager.isVirtualHiDPIDisplay(display) {
-        return
-    }
-    guard !flags.contains(.beginConfigurationFlag) else { return }
-
-    if flags.contains(.removeFlag) || flags.contains(.disabledFlag) {
-        if flags.contains(.removeFlag) {
-            manager.handlePhysicalDisplayRemoved(display)
-        }
-        manager.emergencyHardwareCheck()
-        DispatchQueue.main.async { manager.handleHardwareDisplayChange() }
-    } else if flags.contains(.addFlag) {
-        manager.disableReturningDisplayIfNeeded(display)
-        DispatchQueue.main.async { manager.handleHardwareDisplayChange() }
-    }
-}
-
 // MARK: - DisplayManager
 
-class DisplayManager: ObservableObject {
+// DisplayManager is thread-confined by convention: published state and hardware
+// mutations happen on the main thread or inside stateLock-guarded sections.
+// Marked @unchecked Sendable so the `shared` singleton can be referenced from
+// C callbacks and background queues under -strict-concurrency=complete.
+final class DisplayManager: ObservableObject, @unchecked Sendable {
     static let shared = DisplayManager()
 
-    @Published var isInternalDisplayOff = UserDefaults.standard.bool(forKey: "IsInternalDisplayOff") {
+    @Published var isInternalDisplayOff = UserDefaults.standard.bool(forKey: DefaultsKey.isInternalDisplayOff) {
         didSet {
-            UserDefaults.standard.set(isInternalDisplayOff, forKey: "IsInternalDisplayOff")
+            UserDefaults.standard.set(isInternalDisplayOff, forKey: DefaultsKey.isInternalDisplayOff)
             updateFallbackTimer()
         }
     }
-    @Published var autoMode = UserDefaults.standard.bool(forKey: "AutoMode") {
-        didSet { UserDefaults.standard.set(autoMode, forKey: "AutoMode") }
+    @Published var autoMode = UserDefaults.standard.bool(forKey: DefaultsKey.autoMode) {
+        didSet { UserDefaults.standard.set(autoMode, forKey: DefaultsKey.autoMode) }
     }
     @Published var displays: [DisplayState] = []
     @Published var externalDisplayCount = 0
     @Published var lastError: String? = nil
     @Published private(set) var displayTransitionTargets: [CGDirectDisplayID: Bool] = [:]
     static let internalRestoreFailedMessage = "Could not turn the built-in display back on."
+
+    // Vendor/model IDs used to detect SkyLight's headless placeholder display.
+    // Internal so tests can verify placeholder detection without real hardware.
+    static let unknownDisplayVendorID: UInt32 = 0x756e6b6e    // 'unkn' (kDisplayVendorIDUnknown)
+    static let virtualDisplayModelID: UInt32 = 0x76697274     // 'virt'
+    static let internalVirtualHiDPIVendorID: UInt32 = 0x4944  // "ID" (this app's virtual HiDPI display)
 
     var hasDisplayTransition: Bool { !displayTransitionTargets.isEmpty }
 
@@ -259,20 +83,26 @@ class DisplayManager: ObservableObject {
 
     // SkyLight creates an 'unkn'/'virt' placeholder whenever zero physical displays remain,
     // keeping CGGetActiveDisplayList non-empty even when every real monitor is off or unplugged.
-    private static let unknownDisplayVendorID: UInt32 = 0x756e6b6e    // 'unkn' (kDisplayVendorIDUnknown)
-    private static let virtualDisplayModelID: UInt32 = 0x76697274     // 'virt'
-    private static let internalVirtualHiDPIVendorID: UInt32 = 0x4944  // "ID" (this app's virtual HiDPI display)
+    // (Vendor/model ID constants are declared above so tests can reference them.)
     private static let emergencyRestoreSettleDelay: TimeInterval = 0.5
 
     private var backupFileURL: URL {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+            .appendingPathComponent("InternalDisplayOff", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("internal_display_backup_id")
+    }
+
+    // Legacy location from earlier versions (dotfile in the home directory).
+    private var legacyBackupFileURL: URL {
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".internal_display_backup_id")
     }
 
     // Persists external display IDs that we have disabled so they survive a crash/force-quit.
     // On next launch we immediately re-enable them before the user can interact.
-    private let disabledExternalIDsKey = "DisabledExternalDisplayIDs"
-    private let savedDisplayLayoutKey = "SavedDisplayLayoutForNextLaunch"
-    private let displayModePreferencesKey = "DisplayModePreferences"
+    private let disabledExternalIDsKey = DefaultsKey.disabledExternalDisplayIDs
+    private let savedDisplayLayoutKey = DefaultsKey.savedDisplayLayout
+    private let displayModePreferencesKey = DefaultsKey.displayModePreferences
     private var knownExternalDisplayIDs = Set<CGDirectDisplayID>()
 
     func saveCurrentLayoutForNextLaunch() {
@@ -355,15 +185,25 @@ class DisplayManager: ObservableObject {
     }
 
     private func loadDisplayIDFromDisk() -> CGDirectDisplayID? {
-        guard let s = try? String(contentsOf: backupFileURL, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
-              let id = UInt32(s) else { return nil }
-        return CGDirectDisplayID(id)
+        if let s = try? String(contentsOf: backupFileURL, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
+           let id = UInt32(s) {
+            return CGDirectDisplayID(id)
+        }
+        // One-time migration from the legacy home-directory dotfile.
+        if let s = try? String(contentsOf: legacyBackupFileURL, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
+           let id = UInt32(s) {
+            saveDisplayIDToDisk(CGDirectDisplayID(id))
+            try? FileManager.default.removeItem(at: legacyBackupFileURL)
+            logger.info("Migrated internal display backup ID from legacy dotfile.")
+            return CGDirectDisplayID(id)
+        }
+        return nil
     }
 
     private init() {
         if let id = loadDisplayIDFromDisk() {
             cachedInternalDisplayID = id
-        } else if let backup = UserDefaults.standard.object(forKey: "BackupInternalDisplayID") as? Int {
+        } else if let backup = UserDefaults.standard.object(forKey: DefaultsKey.backupInternalDisplayID) as? Int {
             cachedInternalDisplayID = CGDirectDisplayID(backup)
         }
 
@@ -665,7 +505,8 @@ class DisplayManager: ObservableObject {
     }
 
     // Polls until macOS has re-added the built-in and an external display, or the deadline passes.
-    private func waitForDisplaysAfterWake(deadline: DispatchTime, then body: @escaping () -> Void) {
+    // body is only ever invoked from main-queue dispatches, so it is safe to send across queues.
+    private func waitForDisplaysAfterWake(deadline: DispatchTime, then body: @escaping @Sendable () -> Void) {
         guard !displaysReadyAfterWake(), DispatchTime.now() < deadline else {
             body()
             return
@@ -1691,7 +1532,9 @@ class DisplayManager: ObservableObject {
 
     // MARK: - Refresh
 
-    func refreshDisplayInfo(completion: (() -> Void)? = nil) {
+    // completion is only invoked on the main queue by the dispatch below, so it is
+    // safe to send across queues even though closures are not Sendable by default.
+    func refreshDisplayInfo(completion: (@Sendable () -> Void)? = nil) {
         pruneStaleVirtualHiDPISessions()
         let screens = NSScreen.screens
         var enabledDisplays: [DisplayState] = []
@@ -1772,8 +1615,11 @@ class DisplayManager: ObservableObject {
 
         let validExternals = enabledDisplays.filter { !$0.isBuiltin }.count
 
+        // Snapshot locals so the @Sendable closure captures immutable values, not mutable vars.
+        let displaySnapshot = allDisplays
+        let internalSnapshot = foundInternalID
         DispatchQueue.main.async {
-            if self.displays != allDisplays { self.displays = allDisplays }
+            if self.displays != displaySnapshot { self.displays = displaySnapshot }
             if self.externalDisplayCount != validExternals { self.externalDisplayCount = validExternals }
 
             if validExternals > 0 && self.lastError == "No external display detected." {
@@ -1781,10 +1627,10 @@ class DisplayManager: ObservableObject {
             }
 
             // The snapshot can predate a disable, so confirm against live state before clearing the flag.
-            if let id = foundInternalID, self.liveBuiltInDisplayID() != nil {
+            if let id = internalSnapshot, self.liveBuiltInDisplayID() != nil {
                 if self.cachedInternalDisplayID != id {
                     self.cachedInternalDisplayID = id
-                    UserDefaults.standard.set(Int(id), forKey: "BackupInternalDisplayID")
+                    UserDefaults.standard.set(Int(id), forKey: DefaultsKey.backupInternalDisplayID)
                     self.saveDisplayIDToDisk(id)
                 }
                 if self.isInternalDisplayOff {
@@ -1816,7 +1662,7 @@ class DisplayManager: ObservableObject {
     func getInternalDisplayID() -> CGDirectDisplayID? {
         if let cached = cachedInternalDisplayID { return cached }
         if let id = loadDisplayIDFromDisk() { cachedInternalDisplayID = id; return id }
-        if let backup = UserDefaults.standard.object(forKey: "BackupInternalDisplayID") as? Int {
+        if let backup = UserDefaults.standard.object(forKey: DefaultsKey.backupInternalDisplayID) as? Int {
             cachedInternalDisplayID = CGDirectDisplayID(backup); return cachedInternalDisplayID
         }
         var onlineCount: UInt32 = 0
@@ -1992,7 +1838,7 @@ class DisplayManager: ObservableObject {
         }
         if activeDisplayIDs()?.contains(displayID) == true {
             disabledDisplayCache.removeValue(forKey: displayID)
-            UserDefaults.standard.set(false, forKey: "IsInternalDisplayOff")
+            UserDefaults.standard.set(false, forKey: DefaultsKey.isInternalDisplayOff)
             DispatchQueue.main.async {
                 self.finishDisplayTransitions([displayID])
                 self.isInternalDisplayOff = false
@@ -2023,7 +1869,7 @@ class DisplayManager: ObservableObject {
                 self?.lastError = nil
             }
         }
-        UserDefaults.standard.set(false, forKey: "IsInternalDisplayOff")
+        UserDefaults.standard.set(false, forKey: DefaultsKey.isInternalDisplayOff)
         return true
     }
 
@@ -2099,9 +1945,14 @@ class DisplayManager: ObservableObject {
         // SkyLight can block for about 10 seconds before failing with 1014 while a previous reconfiguration settles.
         // Waiting on a background queue keeps the UI responsive and lets that reconfiguration finish.
         internalRestoreInFlight = true
+        // Capture only what the background work needs; the main-queue hop re-binds
+        // [weak self] so no mutable var is captured by the concurrently-executing closure.
         Self.internalRestoreQueue.async { [weak self] in
+            guard let self else { return }
             let result = Self.configureInternalDisplayEnabled(displayID, configEnabled: configEnabled)
-            DispatchQueue.main.async { self?.finishInternalRestoreAttempt(displayID: displayID, result: result) }
+            DispatchQueue.main.async { [weak self] in
+                self?.finishInternalRestoreAttempt(displayID: displayID, result: result)
+            }
         }
     }
 
@@ -2117,7 +1968,7 @@ class DisplayManager: ObservableObject {
         finishDisplayTransitions([displayID])
         isInternalDisplayOff = false
         lastError = nil
-        UserDefaults.standard.set(false, forKey: "IsInternalDisplayOff")
+        UserDefaults.standard.set(false, forKey: DefaultsKey.isInternalDisplayOff)
         internalRestoreAttempts = 0
         internalRestoreGaveUp = false
         ToastManager.shared.showToast(message: "Internal Display Restored")

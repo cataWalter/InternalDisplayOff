@@ -1,8 +1,9 @@
 import Foundation
-import ServiceManagement
+@preconcurrency import ServiceManagement
 import OSLog
 
-class LaunchManager: ObservableObject {
+// @Published state is mutated on the main thread; SMAppService bridging needs @preconcurrency import.
+final class LaunchManager: ObservableObject, @unchecked Sendable {
     static let shared = LaunchManager()
     private let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "InternalDisplayOff", category: "LaunchManager")
 

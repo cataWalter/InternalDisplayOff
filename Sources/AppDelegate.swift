@@ -4,8 +4,9 @@ import Carbon
 import Combine
 import OSLog
 
-private var brightnessEventTap: CFMachPort?
-
+// NSApplicationDelegate/AppKit code is main-actor confined; the annotation makes
+// that explicit and removes strict-concurrency warnings around menu/popover setup.
+@MainActor
 class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var statusItem: NSStatusItem!
     private var popover: NSPopover!
@@ -16,8 +17,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var hotKeyRef: EventHotKeyRef?
     private var restartHotKeyRef: EventHotKeyRef?
     private var carbonEventHandlerRef: EventHandlerRef?
-    private var eventTap: CFMachPort?
-    private var tapRunLoopSource: CFRunLoopSource?
+    private let brightnessKeyMonitor = BrightnessKeyMonitor()
+    private let onboardingWindow = AccessibilityOnboardingWindowController()
+    private let aboutWindow = AboutWindowController()
     private var keepAwakeActivity: NSObjectProtocol?
     private var isRestarting = false
 
@@ -28,12 +30,16 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         setupStatusItem()
         setupPopover()
         setupDisplayObserver()
-        setKeepScreenAwake(UserDefaults.standard.bool(forKey: "KeepScreenAwake"))
-        AutoQuitManager.shared.setEnabled(UserDefaults.standard.bool(forKey: "QuitAppsWithoutWindows"))
+        setKeepScreenAwake(UserDefaults.standard.bool(forKey: DefaultsKey.keepScreenAwake))
+        AutoQuitManager.shared.setEnabled(UserDefaults.standard.bool(forKey: DefaultsKey.quitAppsWithoutWindows))
 
         setupGlobalHotKey()
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
             self?.displayManager.restoreSavedLayout()
+        }
+        // One-time onboarding for the Accessibility permission (shown at most once).
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+            self?.onboardingWindow.showIfNeeded()
         }
     }
 
@@ -71,107 +77,15 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             logger.info("Registered hotkey: ⌘⇧R (restart)")
         }
 
-        setupBrightnessKeyMonitor(requestAccess: false)
+        brightnessKeyMonitor.install(requestAccess: false)
     }
 
     func brightnessKeyReroutingPreferenceDidChange(_ isEnabled: Bool) {
         if isEnabled {
-            setupBrightnessKeyMonitor(requestAccess: true)
+            brightnessKeyMonitor.install(requestAccess: true)
         } else {
-            stopBrightnessKeyMonitor()
+            brightnessKeyMonitor.uninstall()
         }
-    }
-
-    private func setupBrightnessKeyMonitor(requestAccess: Bool) {
-        guard UserDefaults.standard.bool(forKey: "RerouteBrightnessKeys"), eventTap == nil else { return }
-
-        // IOHIDManager receives raw Consumer Control HID events directly from the keyboard
-        // driver — before the OS routes them to CoreBrightness. This works even when the
-        // internal display is off (where CGEventTap and NSEvent monitors don't receive events).
-        //
-        // kHIDPage_Consumer = 0x0C
-        // kHIDUsage_Csmr_BrightnessDecrement = 0x6F  (F1 / 🔅)
-        // kHIDUsage_Csmr_BrightnessIncrement = 0x70  (F2 / 🔆)
-
-        // IOHIDRequestAccess triggers the Input Monitoring TCC permission prompt.
-        // IOHIDManagerOpen alone does NOT show the prompt — the explicit request is required.
-        // IOHIDRequestAccess blocks until the user responds. For LSUIElement (menu-bar-only)
-        // apps the TCC dialog may not appear, so we call it on a background thread and
-        // schedule a re-try that installs the manager once access is granted.
-        // CGEventTap at the HID level receives NX_SYSDEFINED (media key) events.
-        // On macOS 15+, this requires Accessibility permission. Compared to IOHIDManager
-        // (which needs Input Monitoring), Accessibility is obtainable for self-signed apps.
-        let trusted: Bool
-        if requestAccess {
-            trusted = AXIsProcessTrustedWithOptions(
-                [kAXTrustedCheckOptionPrompt.takeUnretainedValue(): true] as CFDictionary
-            )
-        } else {
-            trusted = AXIsProcessTrusted()
-        }
-        guard trusted else {
-            logger.warning("Accessibility not granted — brightness key rerouting requires Accessibility permission")
-            return
-        }
-
-        // NX_SYSDEFINED = 14; matches NSEvent.EventType.systemDefined media-key events.
-        let eventMask = CGEventMask(1 << 14)
-        let callback: CGEventTapCallBack = { _, type, event, _ in
-            if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-                if let tap = brightnessEventTap { CGEvent.tapEnable(tap: tap, enable: true) }
-                return Unmanaged.passUnretained(event)
-            }
-            guard type.rawValue == 14 else { return Unmanaged.passUnretained(event) }
-            let nsEvent = NSEvent(cgEvent: event)
-            // NX_SUBTYPE_AUX_CONTROL_BUTTONS = 8 (media key subtype)
-            guard nsEvent?.subtype.rawValue == 8,
-                  nsEvent?.data2 != 0,
-                  UserDefaults.standard.bool(forKey: "RerouteBrightnessKeys"),
-                  DisplayManager.shared.isInternalDisplayOff else {
-                return Unmanaged.passUnretained(event)
-            }
-
-            let keyCode = Int((nsEvent?.data1 ?? 0) >> 16) & 0xFF
-            // NX_KEYTYPE_BRIGHTNESS_UP = 2, NX_KEYTYPE_BRIGHTNESS_DOWN = 3
-            let increase = keyCode == 2
-            let decrease = keyCode == 3
-            if increase || decrease {
-                DispatchQueue.main.async {
-                    BrightnessController.shared.adjustAllExternalBrightness(increase: increase)
-                }
-            }
-            return Unmanaged.passUnretained(event)
-        }
-
-        guard let tap = CGEvent.tapCreate(
-            tap: .cghidEventTap,
-            place: .headInsertEventTap,
-            options: .listenOnly,
-            eventsOfInterest: eventMask,
-            callback: callback,
-            userInfo: nil
-        ) else {
-            logger.warning("CGEventTap creation failed — brightness key rerouting unavailable")
-            return
-        }
-
-        let src = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
-        CFRunLoopAddSource(CFRunLoopGetMain(), src, .commonModes)
-        CGEvent.tapEnable(tap: tap, enable: true)
-        eventTap = tap
-        brightnessEventTap = tap
-        tapRunLoopSource = src
-        logger.info("CGEventTap installed for F1/F2 brightness key monitoring")
-    }
-
-    private func stopBrightnessKeyMonitor() {
-        if let tap = eventTap { CGEvent.tapEnable(tap: tap, enable: false) }
-        if let source = tapRunLoopSource {
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
-        }
-        eventTap = nil
-        brightnessEventTap = nil
-        tapRunLoopSource = nil
     }
 
     func setKeepScreenAwake(_ enabled: Bool) {
@@ -203,7 +117,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         if let ref = hotKeyRef { UnregisterEventHotKey(ref) }
         if let ref = restartHotKeyRef { UnregisterEventHotKey(ref) }
         if let ref = carbonEventHandlerRef { RemoveEventHandler(ref) }
-        stopBrightnessKeyMonitor()
+        brightnessKeyMonitor.uninstall()
     }
 
     // MARK: - Status Bar
@@ -339,6 +253,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         restartItem.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: nil)
         menu.addItem(restartItem)
         menu.addItem(.separator())
+        let aboutItem = NSMenuItem(title: "About InternalDisplayOff", action: #selector(showAboutFromMenu), keyEquivalent: "")
+        aboutItem.image = NSImage(systemSymbolName: "info.circle", accessibilityDescription: nil)
+        menu.addItem(aboutItem)
         let quitItem = NSMenuItem(title: "Quit InternalDisplayOff", action: #selector(quitFromMenu), keyEquivalent: "q")
         quitItem.image = NSImage(systemSymbolName: "power", accessibilityDescription: nil)
         menu.addItem(quitItem)
@@ -369,6 +286,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         restartApplication()
     }
 
+    @objc private func showAboutFromMenu() {
+        aboutWindow.show()
+    }
+
     func restartApplication() {
         guard !isRestarting else { return }
         isRestarting = true
@@ -379,7 +300,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.createsNewApplicationInstance = true
         NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration) { [weak self] application, error in
-            DispatchQueue.main.async {
+            DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 guard application != nil else {
                     self.isRestarting = false
@@ -397,7 +318,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         guard let button = statusItem.button else { return }
         displayManager.refreshDisplayInfo()
         LaunchManager.shared.refreshStatus()
-        setupBrightnessKeyMonitor(requestAccess: false)
+        brightnessKeyMonitor.install(requestAccess: false)
         // Fresh controller every open — stops background @ObservedObject
         // subscriptions and Core Animation loops from the previous session.
         popover.contentViewController = makePopoverController()

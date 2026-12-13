@@ -3,9 +3,11 @@ import IOKit
 import CoreGraphics
 import OSLog
 
-private let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "InternalDisplayOff", category: "Brightness")
+// Named distinctly so it does not collide with the shared "logger" in PrivateAPI.swift.
+private let brightnessLogger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "InternalDisplayOff", category: "Brightness")
 
-final class BrightnessController {
+// Mutable caches are confined to the serial `queue`; the singleton reference itself is immutable.
+final class BrightnessController: @unchecked Sendable {
     static let shared = BrightnessController()
 
     private typealias DSGetFn   = @convention(c) (CGDirectDisplayID, UnsafeMutablePointer<Float>) -> Int32
@@ -74,7 +76,7 @@ final class BrightnessController {
         dsCapable[id] = true
         let newVal = max(0, min(1, current + (increase ? 1.0/16.0 : -1.0/16.0)))
         _ = set(id, newVal)
-        logger.debug("DS brightness \(current) → \(newVal) on display \(id)")
+        brightnessLogger.debug("DS brightness \(current) → \(newVal) on display \(id)")
         return true
     }
 
@@ -85,7 +87,7 @@ final class BrightnessController {
         let step = Swift.max(1, maxVal / 16)
         let newVal = increase ? Swift.min(maxVal, cur + step) : Swift.max(0, cur - step)
         ddcSet(svc, value: newVal)
-        logger.debug("DDC brightness \(cur)/\(maxVal) → \(newVal)")
+        brightnessLogger.debug("DDC brightness \(cur)/\(maxVal) → \(newVal)")
     }
 
     // MARK: - DCPAVServiceProxy discovery (Apple Silicon display port services)
@@ -113,7 +115,7 @@ final class BrightnessController {
             service = IOIteratorNext(iter)
         }
 
-        logger.info("Discovered \(result.count) DCPAVServiceProxy service(s)")
+        brightnessLogger.info("Discovered \(result.count) DCPAVServiceProxy service(s)")
         avServices = result
         return result
     }

@@ -2,3 +2,10 @@ build/
 .DS_Store
 *.xcuserstate
 *.xcuserdatad/
+
+# SwiftPM artifacts
+.build/
+.swiftpm/
+
+# Local scratch notes
+/todo

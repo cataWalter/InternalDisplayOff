@@ -2,7 +2,8 @@ import AppKit
 import ApplicationServices
 import OSLog
 
-final class AutoQuitManager {
+// Mutable state is confined to pollQueue; the singleton reference itself is immutable.
+final class AutoQuitManager: @unchecked Sendable {
     static let shared = AutoQuitManager()
 
     static func parseExclusions(_ raw: String) -> [String] {
@@ -43,7 +44,7 @@ final class AutoQuitManager {
     private func poll() {
         guard AXIsProcessTrusted() else { return }
 
-        let exclusions = Set(Self.parseExclusions(UserDefaults.standard.string(forKey: "AutoQuitExclusions") ?? ""))
+        let exclusions = Set(Self.parseExclusions(UserDefaults.standard.string(forKey: DefaultsKey.autoQuitExclusions) ?? ""))
         let now = Date()
         let apps = NSWorkspace.shared.runningApplications.filter {
             $0.activationPolicy == .regular && !$0.isTerminated
