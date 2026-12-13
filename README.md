@@ -60,7 +60,7 @@ swift build   # compile the app sources
 swift test    # run the unit test suite (Tests/InternalDisplayOffTests)
 ```
 
-Tests cover the pure logic that is safe to verify without display hardware: headless placeholder detection, saved-layout safety filtering, scene matching, and exclusion-list parsing. CI (`.github/workflows/ci.yml`) runs build + test + bundle verification on macOS 14 and 15 for every push and PR.
+Tests cover the pure logic that is safe to verify without display hardware: headless placeholder detection, saved-layout safety filtering, scene matching, and exclusion-list parsing. CI (`.github/workflows/ci.yml`) runs build + test + bundle verification on macOS 15 and 26 for every push and PR.
 
 ## Permissions
 
