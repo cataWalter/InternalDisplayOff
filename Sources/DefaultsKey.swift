@@ -26,6 +26,13 @@ enum DefaultsKey {
     /// Int — legacy fallback for the cached internal display ID (superseded by file backup).
     static let backupInternalDisplayID = "BackupInternalDisplayID"
 
+    // MARK: - Hotkey
+
+    /// Int — virtual key code for the user-configurable toggle hotkey (default: D).
+    static let toggleHotKeyCode = "ToggleHotKeyCode"
+    /// Int — NSEvent.ModifierFlags raw value for the toggle hotkey (default: command+control).
+    static let toggleHotKeyModifiers = "ToggleHotKeyModifiers"
+
     // MARK: - App behavior
 
     /// [String] — comma-separated bundle IDs excluded from auto-quit.

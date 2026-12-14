@@ -34,8 +34,19 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         AutoQuitManager.shared.setEnabled(UserDefaults.standard.bool(forKey: DefaultsKey.quitAppsWithoutWindows))
 
         setupGlobalHotKey()
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(toggleHotKeyDidChange),
+            name: HotKeyPreferences.didChangeNotification,
+            object: nil
+        )
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
             self?.displayManager.restoreSavedLayout()
+        }
+        // Reconcile the persisted internal-off flag with live display state in case a
+        // previous session ended mid-toggle (crash, force-quit).
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4.0) { [weak self] in
+            self?.displayManager.reconcileStaleDisplayState()
         }
         // One-time onboarding for the Accessibility permission (shown at most once).
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
@@ -43,8 +54,19 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
     }
 
+    @objc private func toggleHotKeyDidChange() {
+        // The user recorded a new shortcut in the popover; swap the Carbon registration.
+        if let ref = hotKeyRef {
+            UnregisterEventHotKey(ref)
+            hotKeyRef = nil
+        }
+        registerToggleHotKey()
+        updateStatusIcon()
+    }
+
     private func setupGlobalHotKey() {
-        // id=1 → ⌃⌘D (toggle internal display)
+        // id=1 → toggle internal display (user-configurable, default ⌃⌘D)
+        // id=2 → restart the app (fixed ⌘⇧R)
         let eventSpec = [EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))]
 
         let handler: EventHandlerUPP = { (_, event, _) -> OSStatus in
@@ -65,19 +87,32 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
         InstallEventHandler(GetApplicationEventTarget(), handler, 1, eventSpec, nil, &carbonEventHandlerRef)
 
+        registerToggleHotKey()
+        registerRestartHotKey()
+
+        brightnessKeyMonitor.install(requestAccess: false)
+    }
+
+    private func registerToggleHotKey() {
         let sig = OSType(0x49444f66)  // "IDOf"
-        if RegisterEventHotKey(UInt32(2), UInt32(cmdKey | controlKey),
+        let keyCode = UInt32(HotKeyPreferences.keyCode)
+        let carbonMods = HotKeyPreferences.carbonModifiers(from: HotKeyPreferences.modifiers)
+        if RegisterEventHotKey(keyCode, carbonMods,
                                 EventHotKeyID(signature: sig, id: 1),
                                 GetApplicationEventTarget(), 0, &hotKeyRef) == noErr {
-            logger.info("Registered hotkey: ⌃⌘D")
+            logger.info("Registered toggle hotkey: \(HotKeyPreferences.displayString, privacy: .public)")
+        } else {
+            logger.error("Failed to register toggle hotkey \(HotKeyPreferences.displayString, privacy: .public) (already in use?)")
         }
+    }
+
+    private func registerRestartHotKey() {
+        let sig = OSType(0x49444f66)  // "IDOf"
         if RegisterEventHotKey(UInt32(kVK_ANSI_R), UInt32(cmdKey | shiftKey),
                                EventHotKeyID(signature: sig, id: 2),
                                GetApplicationEventTarget(), 0, &restartHotKeyRef) == noErr {
             logger.info("Registered hotkey: ⌘⇧R (restart)")
         }
-
-        brightnessKeyMonitor.install(requestAccess: false)
     }
 
     func brightnessKeyReroutingPreferenceDidChange(_ isEnabled: Bool) {
@@ -212,12 +247,13 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             button.image = image
         }
 
+        let hotKey = HotKeyPreferences.displayString
         if onCount == totalCount || totalCount == 0 {
-            button.toolTip = "All Displays On (⌃⌘D toggles built-in)"
+            button.toolTip = "All Displays On (\(hotKey) toggles built-in)"
         } else if isOff {
-            button.toolTip = "Internal Display: OFF (⌃⌘D to restore)"
+            button.toolTip = "Internal Display: OFF (\(hotKey) to restore)"
         } else {
-            button.toolTip = "\(onCount)/\(totalCount) displays on (⌃⌘D toggles built-in)"
+            button.toolTip = "\(onCount)/\(totalCount) displays on (\(hotKey) toggles built-in)"
         }
     }
 

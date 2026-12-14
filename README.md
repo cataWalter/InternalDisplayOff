@@ -34,6 +34,8 @@ Uses private CoreGraphics APIs (`CGSConfigureDisplayEnabled`) to programmaticall
 
 ## Build
 
+The SwiftPM manifest (`Package.swift`) is the single source of truth for sources and link settings — the former `InternalDisplayOff.xcodeproj` has been retired. `build.sh` compiles through SwiftPM and only bundles, signs, and stamps the result:
+
 ```bash
 # Build the app
 chmod +x build.sh

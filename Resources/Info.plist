@@ -28,8 +28,9 @@
 	<true/>
 	<key>NSSupportsAutomaticTermination</key>
 	<false/>
-	<key>CFBundleIconName</key>
-	<string>AppIcon</string>
+	<!-- CFBundleIconFile only: the bundle ships AppIcon.icns directly; there is no
+	     compiled asset catalog (actool is never run by build.sh), so CFBundleIconName
+	     would point at a catalog that does not exist. -->
 	<key>CFBundleIconFile</key>
 	<string>AppIcon</string>
 	<key>NSHumanReadableCopyright</key>

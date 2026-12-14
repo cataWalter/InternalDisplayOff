@@ -51,6 +51,9 @@ func displayReconfigurationCallBack(display: CGDirectDisplayID, flags: CGDisplay
     if flags.contains(.removeFlag) || flags.contains(.disabledFlag) {
         if flags.contains(.removeFlag) {
             manager.handlePhysicalDisplayRemoved(display)
+            // Proactive CGError 1014 fix: if this was the last external display while the
+            // built-in is off, start the restore now instead of waiting for the fallback timer.
+            manager.handlePotentialLastExternalRemoval(display)
         }
         // A physical removal or disable can leave zero active displays (CGError 1014
         // while the reconfiguration settles). The emergency restore chain below plus

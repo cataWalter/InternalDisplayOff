@@ -21,10 +21,12 @@ struct PopoverView: View {
     @Environment(\.colorScheme) private var colorScheme
 
     @AppStorage(DefaultsKey.showStatusNotifications) private var showNotifications = true
-    @AppStorage("RerouteBrightnessKeys") private var rerouteBrightnessKeys = false
-    @AppStorage("KeepScreenAwake") private var keepScreenAwake = false
-    @AppStorage("QuitAppsWithoutWindows") private var quitAppsWithoutWindows = false
-    @AppStorage("AutoQuitExclusions") private var autoQuitExclusionsRaw = ""
+    @AppStorage(DefaultsKey.rerouteBrightnessKeys) private var rerouteBrightnessKeys = false
+    @AppStorage(DefaultsKey.keepScreenAwake) private var keepScreenAwake = false
+    @AppStorage(DefaultsKey.quitAppsWithoutWindows) private var quitAppsWithoutWindows = false
+    @AppStorage(DefaultsKey.autoQuitExclusions) private var autoQuitExclusionsRaw = ""
+
+    @StateObject private var hotKeyRecorder = HotKeyRecorder()
 
     @State private var selectedTab: PopoverTab
     @State private var newAutoQuitExclusion = ""
@@ -807,6 +809,8 @@ struct PopoverView: View {
                         subtitle: "Show a HUD pill after display changes",
                         isOn: $showNotifications
                     )
+                    hairline.padding(.leading, 44)
+                    hotKeyRecorderRow
                 }
             }
 
@@ -860,6 +864,58 @@ struct PopoverView: View {
                 .labelsHidden()
                 .toggleStyle(.switch)
                 .controlSize(.small)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8.5)
+    }
+
+    // MARK: - Configurable Toggle Shortcut
+
+    private var hotKeyRecorderRow: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 10) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                        .fill(Color.purple.opacity(colorScheme == .dark ? 0.24 : 0.15))
+                    Image(systemName: "keyboard")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.purple)
+                }
+                .frame(width: 24, height: 24)
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Toggle Shortcut")
+                        .font(.system(size: 12.5, weight: .medium))
+                    Text("Global hotkey for turning the built-in display on/off")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+
+                Spacer(minLength: 6)
+
+                Button {
+                    hotKeyRecorder.toggleRecording()
+                } label: {
+                    Text(hotKeyRecorder.isRecording ? "Press keys…" : hotKeyRecorder.display)
+                        .font(.system(size: 11.5, weight: .medium, design: .rounded))
+                        .padding(.horizontal, 4)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+
+            if hotKeyRecorder.isRecording {
+                Text("Press the new shortcut now — Esc to cancel.")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                    .padding(.leading, 34)
+            } else if let message = hotKeyRecorder.validationMessage {
+                Text(message)
+                    .font(.system(size: 10))
+                    .foregroundStyle(.orange)
+                    .padding(.leading, 34)
+            }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8.5)

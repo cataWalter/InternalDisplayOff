@@ -69,10 +69,10 @@ final class DisplayManager: ObservableObject, @unchecked Sendable {
     // intermediate refreshes from didChangeScreenParametersNotification).
     private var lastHardwareExternalCount = 0
     // Saved before sleep so we can re-apply the setting after wake.
-    private var wasInternalDisplayOffBeforeSleep = false
-    private var disabledExternalStatesBeforeSleep: [CGDirectDisplayID: DisplayState] = [:]
-    private var isSystemOrScreensAsleep = false
-    private var isWakeRestorePending = false
+    // Sleep/wake snapshot bookkeeping lives in its own coordinator.
+    private let sleepWake = SleepWakeCoordinator()
+    // All UserDefaults / disk persistence goes through the store.
+    private let stateStore = DisplayStateStore()
     private var internalRestoreRetryWork: DispatchWorkItem?
     private var internalRestoreAttempts = 0
     private var internalRestoreGaveUp = false
@@ -86,23 +86,6 @@ final class DisplayManager: ObservableObject, @unchecked Sendable {
     // (Vendor/model ID constants are declared above so tests can reference them.)
     private static let emergencyRestoreSettleDelay: TimeInterval = 0.5
 
-    private var backupFileURL: URL {
-        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-            .appendingPathComponent("InternalDisplayOff", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir.appendingPathComponent("internal_display_backup_id")
-    }
-
-    // Legacy location from earlier versions (dotfile in the home directory).
-    private var legacyBackupFileURL: URL {
-        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".internal_display_backup_id")
-    }
-
-    // Persists external display IDs that we have disabled so they survive a crash/force-quit.
-    // On next launch we immediately re-enable them before the user can interact.
-    private let disabledExternalIDsKey = DefaultsKey.disabledExternalDisplayIDs
-    private let savedDisplayLayoutKey = DefaultsKey.savedDisplayLayout
-    private let displayModePreferencesKey = DefaultsKey.displayModePreferences
     private var knownExternalDisplayIDs = Set<CGDirectDisplayID>()
 
     func saveCurrentLayoutForNextLaunch() {
@@ -111,13 +94,12 @@ final class DisplayManager: ObservableObject, @unchecked Sendable {
         })
         // Never persist a layout with no enabled display; it would blank the screen on relaunch.
         guard state.values.contains(true) else { return }
-        UserDefaults.standard.set(state, forKey: savedDisplayLayoutKey)
+        stateStore.saveLayout(state)
         logger.info("Saved display layout for next launch.")
     }
 
     func restoreSavedLayout() {
-        guard let state = UserDefaults.standard.dictionary(forKey: savedDisplayLayoutKey) as? [String: Bool],
-              !state.isEmpty else { return }
+        guard let state = stateStore.savedLayout(), !state.isEmpty else { return }
 
         refreshDisplayInfo { [weak self] in
             guard let self else { return }
@@ -149,12 +131,12 @@ final class DisplayManager: ObservableObject, @unchecked Sendable {
         let ids = disabledDisplayCache.values
             .filter { !$0.isBuiltin }
             .map { Int($0.id) }
-        UserDefaults.standard.set(ids, forKey: disabledExternalIDsKey)
+        stateStore.persistDisabledExternalIDs(ids)
     }
 
     private func restorePersistedExternalDisplays() {
-        guard let ids = UserDefaults.standard.array(forKey: disabledExternalIDsKey) as? [Int],
-              !ids.isEmpty else { return }
+        let ids = stateStore.disabledExternalIDs()
+        guard !ids.isEmpty else { return }
 
         logger.info("Restoring \(ids.count) persisted disabled external display(s) from previous session.")
         let failed = enableDisplaysIndividually(ids.map { CGDirectDisplayID(truncatingIfNeeded: $0) })
@@ -172,36 +154,11 @@ final class DisplayManager: ObservableObject, @unchecked Sendable {
     }
 
     private func storeRemainingExternalIDs(_ ids: [CGDirectDisplayID]) {
-        guard !ids.isEmpty else {
-            UserDefaults.standard.removeObject(forKey: disabledExternalIDsKey)
-            return
-        }
-        UserDefaults.standard.set(ids.map { Int($0) }, forKey: disabledExternalIDsKey)
-        logger.error("Could not re-enable \(ids.count) external display(s); will retry on next launch.")
-    }
-
-    private func saveDisplayIDToDisk(_ displayID: CGDirectDisplayID) {
-        try? String(displayID).write(to: backupFileURL, atomically: true, encoding: .utf8)
-    }
-
-    private func loadDisplayIDFromDisk() -> CGDirectDisplayID? {
-        if let s = try? String(contentsOf: backupFileURL, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
-           let id = UInt32(s) {
-            return CGDirectDisplayID(id)
-        }
-        // One-time migration from the legacy home-directory dotfile.
-        if let s = try? String(contentsOf: legacyBackupFileURL, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
-           let id = UInt32(s) {
-            saveDisplayIDToDisk(CGDirectDisplayID(id))
-            try? FileManager.default.removeItem(at: legacyBackupFileURL)
-            logger.info("Migrated internal display backup ID from legacy dotfile.")
-            return CGDirectDisplayID(id)
-        }
-        return nil
+        stateStore.storeRemainingDisabledIDs(ids)
     }
 
     private init() {
-        if let id = loadDisplayIDFromDisk() {
+        if let id = stateStore.loadInternalDisplayID() {
             cachedInternalDisplayID = id
         } else if let backup = UserDefaults.standard.object(forKey: DefaultsKey.backupInternalDisplayID) as? Int {
             cachedInternalDisplayID = CGDirectDisplayID(backup)
@@ -243,15 +200,11 @@ final class DisplayManager: ObservableObject, @unchecked Sendable {
     }
 
     private var isSleeping: Bool {
-        stateLock.lock()
-        defer { stateLock.unlock() }
-        return isSystemOrScreensAsleep
+        sleepWake.isAsleep
     }
 
     private var isAsleepOrWaking: Bool {
-        stateLock.lock()
-        defer { stateLock.unlock() }
-        return isSystemOrScreensAsleep || isWakeRestorePending
+        sleepWake.isAsleep || sleepWake.isWakeRestorePendingFlag
     }
 
     private func setupObservers() {
@@ -291,39 +244,25 @@ final class DisplayManager: ObservableObject, @unchecked Sendable {
     }
 
     private func captureDisplayStateBeforeSleep() {
-        stateLock.lock()
-        let alreadyAsleep = isSystemOrScreensAsleep
-        isSystemOrScreensAsleep = true
-        if !alreadyAsleep {
-            wasInternalDisplayOffBeforeSleep = isInternalDisplayOff
-            disabledExternalStatesBeforeSleep = disabledDisplayCache.filter { !$0.value.isBuiltin }
-        }
-        let savedInternalOff = wasInternalDisplayOffBeforeSleep
-        let savedExternalCount = disabledExternalStatesBeforeSleep.count
-        stateLock.unlock()
+        let snapshot = sleepWake.captureBeforeSleep(
+            internalDisplayOff: isInternalDisplayOff,
+            disabledExternalStates: disabledDisplayCache.filter { !$0.value.isBuiltin }
+        )
 
         // Cancel any pending restore triggered during WindowServer's Will Sleep -> Did Sleep display teardown.
         internalRestoreRetryWork?.cancel()
         internalRestoreRetryWork = nil
         updateFallbackTimer()
 
-        if !alreadyAsleep {
-            logger.info("Saved display state before sleep: internalOff=\(savedInternalOff), disabledExternalCount=\(savedExternalCount)")
+        if snapshot.firstCapture {
+            logger.info("Saved display state before sleep: internalOff=\(snapshot.internalOff), disabledExternalCount=\(snapshot.externalCount)")
         }
     }
 
     private func handleWakeFromSleep() {
-        stateLock.lock()
-        isSystemOrScreensAsleep = false
-        if isWakeRestorePending {
-            stateLock.unlock()
-            return
-        }
-
-        isWakeRestorePending = true
-        let shouldDisableInternal = wasInternalDisplayOffBeforeSleep
-        let externalIDsToRestore = Set(disabledExternalStatesBeforeSleep.keys)
-        stateLock.unlock()
+        guard let wake = sleepWake.beginWakeRestore() else { return }
+        let shouldDisableInternal = wake.shouldDisableInternal
+        let externalIDsToRestore = wake.externalIDsToRestore
 
         internalRestoreGaveUp = false
         updateFallbackTimer()
@@ -357,10 +296,8 @@ final class DisplayManager: ObservableObject, @unchecked Sendable {
     // so re-disable the ones that were off before sleep as soon as they reappear.
     func disableReturningDisplayIfNeeded(_ displayID: CGDirectDisplayID) {
         guard !isHeadlessPlaceholderDisplay(displayID) else { return }
-        stateLock.lock()
-        let externalState = disabledExternalStatesBeforeSleep[displayID]
-        let isInternalToKeepOff = wasInternalDisplayOffBeforeSleep && CGDisplayIsBuiltin(displayID) != 0
-        stateLock.unlock()
+        let externalState = sleepWake.externalStateBeforeSleep(for: displayID)
+        let isInternalToKeepOff = sleepWake.internalWasOffBeforeSleep && CGDisplayIsBuiltin(displayID) != 0
         guard externalState != nil || isInternalToKeepOff else { return }
 
         DispatchQueue.main.async { [weak self] in
@@ -380,11 +317,7 @@ final class DisplayManager: ObservableObject, @unchecked Sendable {
     }
 
     private func endWakeRestore() {
-        stateLock.lock()
-        isWakeRestorePending = false
-        wasInternalDisplayOffBeforeSleep = false
-        disabledExternalStatesBeforeSleep.removeAll()
-        stateLock.unlock()
+        sleepWake.endWakeRestore()
     }
 
     func isVirtualHiDPIDisplay(_ displayID: CGDirectDisplayID) -> Bool {
@@ -412,6 +345,60 @@ final class DisplayManager: ObservableObject, @unchecked Sendable {
             if hadSession {
                 _ = self?.teardownVirtualHiDPI(for: displayID, restoreNativeMode: false)
             }
+        }
+    }
+
+    /// Proactive CGError 1014 mitigation, called from the reconfiguration callback thread
+    /// when a physical display is removed. If the removed display was the last external one
+    /// and the built-in display is off, start restoring immediately instead of waiting for
+    /// the emergency fallback timer — the display state is still settling (the 1014 window).
+    /// Called off the main thread; hops to main for all state reads.
+    func handlePotentialLastExternalRemoval(_ removedDisplayID: CGDirectDisplayID) {
+        guard CGDisplayIsBuiltin(removedDisplayID) == 0 else { return }
+        guard isInternalDisplayOff else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.isAsleepOrWaking else { return }
+            // Skip when another external display remains active — the user still has a screen.
+            if let active = self.activeDisplayIDs(),
+               active.contains(where: { CGDisplayIsBuiltin($0) == 0 }) {
+                return
+            }
+            self.scheduleInternalRestoreIfNeeded(
+                resetGaveUp: true,
+                delay: 0,
+                rescheduleExisting: true
+            )
+        }
+    }
+
+    /// Reconciles the persisted internal-off flag with live display state shortly after launch.
+    /// If a previous session ended mid-toggle (crash, force-quit), the flag can claim the
+    /// built-in display is off while it is actually active, or claim off while no external
+    /// display exists to justify it. Both cases are corrected here instead of trusting the flag.
+    func reconcileStaleDisplayState() {
+        guard !isAsleepOrWaking, isInternalDisplayOff else { return }
+
+        if liveBuiltInDisplayID() != nil {
+            // The built-in display is actually active — the flag is stale.
+            logger.warning("Reconciling stale state: built-in display is active but the saved flag says off.")
+            if let id = getInternalDisplayID() {
+                disabledDisplayCache.removeValue(forKey: id)
+            }
+            isInternalDisplayOff = false
+            lastError = nil
+            persistDisabledExternalIDs()
+            refreshDisplayInfo()
+            return
+        }
+
+        if !hasActiveExternalDisplay() {
+            // Nothing is active and the built-in is off — reuse the restore chain.
+            logger.warning("Reconciling stale state: no active displays; restoring built-in display.")
+            scheduleInternalRestoreIfNeeded(
+                resetGaveUp: true,
+                delay: 0,
+                rescheduleExisting: true
+            )
         }
     }
 
@@ -523,23 +510,46 @@ final class DisplayManager: ObservableObject, @unchecked Sendable {
         return builtinActive && externalActive
     }
 
+    /// Pure decision for restoreDisabledExternalDisplaysAfterWake: which of the displays
+    /// disabled before sleep should be re-disabled now. Never returns a set that would
+    /// blank every display: when no other display would stay on, everything is kept enabled.
+    /// Kept free of side effects so it can be unit tested.
+    static func planWakeRestore(
+        rememberedIDs: Set<CGDirectDisplayID>,
+        displays: [(id: CGDirectDisplayID, isBuiltin: Bool, enabled: Bool)]
+    ) -> (toDisable: Set<CGDirectDisplayID>, keptEnabledDueToNoOtherDisplay: Bool) {
+        guard !rememberedIDs.isEmpty else { return ([], false) }
+        let candidates = Set(
+            displays
+                .filter { rememberedIDs.contains($0.id) && !$0.isBuiltin && $0.enabled }
+                .map(\.id)
+        )
+        guard !candidates.isEmpty else { return ([], false) }
+
+        let hasRemainingEnabledDisplay = displays.contains {
+            $0.enabled && !candidates.contains($0.id)
+        }
+        guard hasRemainingEnabledDisplay else {
+            return ([], true)
+        }
+        return (candidates, false)
+    }
+
     private func restoreDisabledExternalDisplaysAfterWake(
         _ externalIDs: Set<CGDirectDisplayID>
     ) -> Set<CGDirectDisplayID> {
-        guard !externalIDs.isEmpty else { return [] }
-
-        let displaysToDisable = displays.filter {
-            externalIDs.contains($0.id) && !$0.isBuiltin && $0.isEnabled
-        }
-        guard !displaysToDisable.isEmpty else { return [] }
-
-        let toDisableIDs = Set(displaysToDisable.map(\.id))
-        let hasRemainingEnabledDisplay = displays.contains {
-            $0.isEnabled && !toDisableIDs.contains($0.id)
-        }
-        guard hasRemainingEnabledDisplay else {
+        let plan = Self.planWakeRestore(
+            rememberedIDs: externalIDs,
+            displays: displays.map { (id: $0.id, isBuiltin: $0.isBuiltin, enabled: $0.isEnabled) }
+        )
+        if plan.keptEnabledDueToNoOtherDisplay {
             logger.warning("Wake from sleep: keeping external display(s) enabled because no other display is active.")
             return []
+        }
+        guard !plan.toDisable.isEmpty else { return [] }
+
+        let displaysToDisable = displays.filter {
+            plan.toDisable.contains($0.id) && !$0.isBuiltin && $0.isEnabled
         }
 
         for display in displaysToDisable {
@@ -858,15 +868,15 @@ final class DisplayManager: ObservableObject, @unchecked Sendable {
     }
 
     private func saveDisplayModePreference(for displayID: CGDirectDisplayID, width: Int, height: Int, refreshRate: Double, isHiDPI: Bool) {
-        var stored = UserDefaults.standard.dictionary(forKey: displayModePreferencesKey) as? [String: String] ?? [:]
         let scaleTag = isHiDPI ? "2x" : "1x"
-        stored[displayModePreferenceKey(for: displayID)] = "\(width)x\(height)-\(Int((refreshRate * 1000).rounded()))-\(scaleTag)"
-        UserDefaults.standard.set(stored, forKey: displayModePreferencesKey)
+        stateStore.setModePreference(
+            "\(width)x\(height)-\(Int((refreshRate * 1000).rounded()))-\(scaleTag)",
+            for: displayModePreferenceKey(for: displayID)
+        )
     }
 
     private func savedDisplayModePreference(for displayID: CGDirectDisplayID) -> (width: Int, height: Int, refreshMilli: Int?, isHiDPI: Bool)? {
-        guard let stored = UserDefaults.standard.dictionary(forKey: displayModePreferencesKey) as? [String: String],
-              let value = stored[displayModePreferenceKey(for: displayID)] else { return nil }
+        guard let value = stateStore.allModePreferences()[displayModePreferenceKey(for: displayID)] else { return nil }
         let parts = value.split(separator: "-", omittingEmptySubsequences: true)
         guard let dimensions = parts.first?.split(separator: "x").compactMap({ Int($0) }),
               dimensions.count == 2 else { return nil }
@@ -1481,23 +1491,44 @@ final class DisplayManager: ObservableObject, @unchecked Sendable {
     }
 
     // state keys are String(CGDirectDisplayID)
+    /// Pure planning for applySceneState: computes the minimal set of display changes
+    /// implied by a scene's [String(CGDirectDisplayID): Bool] state, and the resulting
+    /// enabled state of every display. Kept free of side effects so it can be unit tested.
+    static func planSceneChanges(
+        displays: [(id: CGDirectDisplayID, enabled: Bool)],
+        targets: [String: Bool]
+    ) -> (changes: [(CGDirectDisplayID, Bool)], resultingEnabled: [CGDirectDisplayID: Bool]) {
+        var changes: [(CGDirectDisplayID, Bool)] = []
+        var resultingEnabled: [CGDirectDisplayID: Bool] = [:]
+        for display in displays {
+            let target = targets[String(display.id)] ?? display.enabled
+            resultingEnabled[display.id] = target
+            if target != display.enabled {
+                changes.append((display.id, target))
+            }
+        }
+        return (changes, resultingEnabled)
+    }
+
     func applySceneState(_ state: [String: Bool], sceneName: String) {
         guard !hasDisplayTransition else { return }
-        let resultingEnabled = displays.contains { display in
-            state[String(display.id)] ?? display.isEnabled
-        }
-        guard resultingEnabled else {
+        let plan = Self.planSceneChanges(
+            displays: displays.map { (id: $0.id, enabled: $0.isEnabled) },
+            targets: state
+        )
+        guard plan.resultingEnabled.values.contains(true) else {
             lastError = "Cannot apply \(sceneName): at least one display must stay on."
             logger.warning("Refusing to apply scene '\(sceneName, privacy: .public)': it would leave no enabled display.")
             return
         }
-        var changes: [(CGDirectDisplayID, Bool)] = []
-        for display in displays {
-            guard let targetEnabled = state[String(display.id)] else { continue }
-            if targetEnabled != display.isEnabled {
-                changes.append((display.id, targetEnabled))
-                if !targetEnabled { disabledDisplayCache[display.id] = display }
-                else { disabledDisplayCache.removeValue(forKey: display.id) }
+        let changes = plan.changes
+        for (displayID, targetEnabled) in changes {
+            if !targetEnabled {
+                if let display = displays.first(where: { $0.id == displayID }) {
+                    disabledDisplayCache[displayID] = display
+                }
+            } else {
+                disabledDisplayCache.removeValue(forKey: displayID)
             }
         }
         persistDisabledExternalIDs()
@@ -1631,7 +1662,7 @@ final class DisplayManager: ObservableObject, @unchecked Sendable {
                 if self.cachedInternalDisplayID != id {
                     self.cachedInternalDisplayID = id
                     UserDefaults.standard.set(Int(id), forKey: DefaultsKey.backupInternalDisplayID)
-                    self.saveDisplayIDToDisk(id)
+                    self.stateStore.saveInternalDisplayID(id)
                 }
                 if self.isInternalDisplayOff {
                     self.isInternalDisplayOff = false
@@ -1661,7 +1692,7 @@ final class DisplayManager: ObservableObject, @unchecked Sendable {
 
     func getInternalDisplayID() -> CGDirectDisplayID? {
         if let cached = cachedInternalDisplayID { return cached }
-        if let id = loadDisplayIDFromDisk() { cachedInternalDisplayID = id; return id }
+        if let id = stateStore.loadInternalDisplayID() { cachedInternalDisplayID = id; return id }
         if let backup = UserDefaults.standard.object(forKey: DefaultsKey.backupInternalDisplayID) as? Int {
             cachedInternalDisplayID = CGDirectDisplayID(backup); return cachedInternalDisplayID
         }
@@ -1984,6 +2015,7 @@ final class DisplayManager: ObservableObject, @unchecked Sendable {
                 internalRestoreGaveUp = true
                 logger.error("Giving up restoring the internal display after repeated failures.")
                 lastError = Self.internalRestoreFailedMessage
+                blackoutFallbackRestore()
             }
             return
         }
@@ -1996,10 +2028,42 @@ final class DisplayManager: ObservableObject, @unchecked Sendable {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
+    /// Last-resort recovery when restoring the built-in display keeps failing: re-enable any
+    /// connected-but-disabled external display so the user is never left with no visible
+    /// display at all (the "blackout fallback" — a working external beats a blank Mac).
+    private func blackoutFallbackRestore() {
+        let cached = disabledDisplayCache.values.filter { !$0.isBuiltin }.map(\.id)
+        let persisted = stateStore.disabledExternalIDs()
+            .map { CGDirectDisplayID(truncatingIfNeeded: $0) }
+        let candidates = Set(cached + persisted)
+        // Only displays that are still physically connected can save the session.
+        let online = candidates.filter { CGDisplayIsOnline($0) != 0 }
+        guard !online.isEmpty else {
+            logger.error("Blackout fallback: no connected display available to restore.")
+            return
+        }
+
+        logger.warning("Blackout fallback: attempting to re-enable \(online.count) disabled external display(s).")
+        let failed = Set(enableDisplaysIndividually(Array(online)))
+        for id in online where !failed.contains(id) {
+            disabledDisplayCache.removeValue(forKey: id)
+        }
+        storeRemainingExternalIDs(Array(failed))
+
+        guard failed.count < online.count else { return }
+        // At least one external came back — the restore goal is met, so clear the gave-up state.
+        internalRestoreGaveUp = false
+        lastError = nil
+        ToastManager.shared.showToast(message: "Restored an external display")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            self?.refreshDisplayInfo()
+        }
+    }
+
     func forceEnableAll() {
         forceEnableFromBackup()
         var pending = Set(disabledDisplayCache.values.filter { !$0.isBuiltin }.map(\.id))
-        let persisted = UserDefaults.standard.array(forKey: disabledExternalIDsKey) as? [Int] ?? []
+        let persisted = stateStore.disabledExternalIDs()
         pending.formUnion(persisted.map { CGDirectDisplayID(truncatingIfNeeded: $0) })
 
         let failed = Set(enableDisplaysIndividually(Array(pending)))
